@@ -239,6 +239,10 @@ impl LanguageControls {
                 && self.child_at(window, point))
     }
 
+    pub fn menu_open(&self) -> bool {
+        !self.menu.get().is_null()
+    }
+
     pub unsafe fn close_menu(&self) {
         let menu = self.menu.replace(null_mut());
         if !menu.is_null() {

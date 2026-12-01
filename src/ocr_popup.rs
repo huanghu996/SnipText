@@ -18,6 +18,7 @@ use windows_sys::Win32::UI::Controls::{
     ShowScrollBar, EM_GETLINECOUNT, EM_LINESCROLL, EM_SETMARGINS, EM_SETSEL,
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -25,6 +26,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 const BODY: usize = 101;
 const HINT: usize = 102;
 const CLICK_AWAY: u32 = WM_APP + 0x342;
+const ESCAPE_PRESSED: u32 = WM_APP + 0x345;
 const COPY_FEEDBACK_TIMER: usize = 2;
 pub const LANGUAGE_CHANGED: u32 = WM_APP + 0x343;
 pub const POPUP_CLOSED: u32 = WM_APP + 0x344;
@@ -62,11 +64,13 @@ struct State {
 struct MouseWatch {
     hwnd: HWND,
     hook: HHOOK,
+    key_hook: HHOOK,
     token: usize,
     pending: bool,
 }
 
-// WH_MOUSE_LL calls the installing UI thread before routing the original click.
+// WH_MOUSE_LL and WH_KEYBOARD_LL call the installing UI thread before routing
+// the original input. The popup never takes focus, so Esc is watched here.
 thread_local! {
     static MOUSE_WATCH: Cell<Option<MouseWatch>> = const { Cell::new(None) };
 }
@@ -82,14 +86,22 @@ fn start_mouse_watch(hwnd: HWND, token: usize) -> Result<(), String> {
         if hook.is_null() {
             return Err(tr("无法启用点击关闭结果窗。").into());
         }
+        // Clicking still closes the popup if Esc cannot be watched.
+        let key_hook = SetWindowsHookExW(
+            WH_KEYBOARD_LL,
+            Some(escape_key_hook),
+            GetModuleHandleW(null()),
+            0,
+        );
         let active = MouseWatch {
             hwnd,
             hook,
+            key_hook,
             token,
             pending: false,
         };
         if let Some(previous) = MOUSE_WATCH.with(|slot| slot.replace(Some(active))) {
-            UnhookWindowsHookEx(previous.hook);
+            unhook(previous);
             PostMessageW(previous.hwnd, CLICK_AWAY, previous.token, 0);
         }
     }
@@ -103,11 +115,53 @@ fn stop_mouse_watch(hwnd: HWND, token: usize) {
             .filter(|watch| watch.hwnd == hwnd && watch.token == token)
         {
             slot.set(None);
-            unsafe {
-                UnhookWindowsHookEx(watch.hook);
-            }
+            unhook(watch);
         }
     });
+}
+
+fn unhook(watch: MouseWatch) {
+    unsafe {
+        UnhookWindowsHookEx(watch.hook);
+        if !watch.key_hook.is_null() {
+            UnhookWindowsHookEx(watch.key_hook);
+        }
+    }
+}
+
+fn is_escape_press(code: i32, msg: u32, vk: u32) -> bool {
+    code == HC_ACTION as i32
+        && matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN)
+        && vk == VK_ESCAPE as u32
+}
+
+// SnipText's own windows, such as settings or the hotkey recorder, keep their Esc.
+fn foreground_is_own_window() -> bool {
+    unsafe {
+        let foreground = GetForegroundWindow();
+        let mut process = 0;
+        !foreground.is_null()
+            && GetWindowThreadProcessId(foreground, &mut process) != 0
+            && process == GetCurrentProcessId()
+    }
+}
+
+unsafe extern "system" fn escape_key_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let vk = if lp == 0 {
+        0
+    } else {
+        unsafe { (*(lp as *const KBDLLHOOKSTRUCT)).vkCode }
+    };
+    if is_escape_press(code, wp as u32, vk) && !foreground_is_own_window() {
+        let watch = MOUSE_WATCH.with(Cell::get);
+        if let Some(watch) = watch {
+            // The press closes the popup and is not passed to the window below.
+            if unsafe { PostMessageW(watch.hwnd, ESCAPE_PRESSED, watch.token, 0) } != 0 {
+                return 1;
+            }
+        }
+    }
+    unsafe { CallNextHookEx(null_mut(), code, wp, lp) }
 }
 
 fn is_mouse_press(code: i32, msg: u32) -> bool {
@@ -958,6 +1012,15 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                 DestroyWindow(hwnd);
                 0
             }
+            // Esc first closes an open language list, then the popup.
+            ESCAPE_PRESSED if wp == state.mouse_token => {
+                if state.languages.menu_open() {
+                    state.languages.close_menu();
+                } else {
+                    DestroyWindow(hwnd);
+                }
+                0
+            }
             WM_CLOSE => {
                 DestroyWindow(hwnd);
                 0
@@ -1106,6 +1169,17 @@ mod tests {
         ] {
             assert!(!is_mouse_press(HC_ACTION as i32, msg));
         }
+    }
+    #[test]
+    fn only_an_escape_press_closes_the_popup_from_the_keyboard() {
+        let esc = VK_ESCAPE as u32;
+        let action = HC_ACTION as i32;
+        assert!(is_escape_press(action, WM_KEYDOWN, esc));
+        assert!(is_escape_press(action, WM_SYSKEYDOWN, esc));
+        assert!(!is_escape_press(-1, WM_KEYDOWN, esc));
+        assert!(!is_escape_press(action, WM_KEYUP, esc));
+        assert!(!is_escape_press(action, WM_SYSKEYUP, esc));
+        assert!(!is_escape_press(action, WM_KEYDOWN, 0x0d));
     }
     fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
         RECT {
