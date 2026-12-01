@@ -75,6 +75,33 @@ fn px(value: i32, dpi: u32) -> i32 {
     ((i64::from(value) * i64::from(dpi.clamp(48, 768)) + 48) / 96) as i32
 }
 
+fn localize_message_face(face: &mut [u16; 32]) {
+    let end = face
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(face.len());
+    let name = String::from_utf16_lossy(&face[..end]);
+    // GDI can map the Chinese UI text in a default Latin font to a serif face.
+    let default_latin = [
+        "Segoe UI",
+        "Segoe UI Variable",
+        "Segoe UI Variable Text",
+        "Tahoma",
+        "MS Shell Dlg",
+        "MS Shell Dlg 2",
+        "Microsoft Sans Serif",
+    ];
+    if default_latin
+        .iter()
+        .any(|default| name.eq_ignore_ascii_case(default))
+    {
+        face.fill(0);
+        for (dest, unit) in face.iter_mut().zip("Microsoft YaHei UI".encode_utf16()) {
+            *dest = unit;
+        }
+    }
+}
+
 pub struct Appearance {
     dpi: u32,
     palette: Palette,
@@ -104,7 +131,8 @@ impl Appearance {
                     (&mut metrics.lfMessageFont as *mut LOGFONTW).cast(),
                 );
             }
-            let base = metrics.lfMessageFont;
+            let mut base = metrics.lfMessageFont;
+            localize_message_face(&mut base.lfFaceName);
             let fonts = [(14, 0, false), (23, 8, true), (15, 1, true), (22, 7, true)].map(
                 |(minimum, extra, bold)| {
                     let mut font = base;
@@ -320,6 +348,27 @@ impl Drop for Appearance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_latin_fonts_use_the_chinese_ui_face_and_custom_fonts_survive() {
+        fn face(name: &str) -> [u16; 32] {
+            let mut units = [0; 32];
+            for (dest, unit) in units.iter_mut().zip(name.encode_utf16()) {
+                *dest = unit;
+            }
+            units
+        }
+        for (chosen, expected) in [
+            ("Segoe UI", "Microsoft YaHei UI"),
+            ("MS Shell Dlg 2", "Microsoft YaHei UI"),
+            ("Atkinson Hyperlegible", "Atkinson Hyperlegible"),
+            ("微软雅黑", "微软雅黑"),
+        ] {
+            let mut font = face(chosen);
+            localize_message_face(&mut font);
+            assert_eq!(font, face(expected));
+        }
+    }
     use std::ptr::null_mut;
 
     #[test]

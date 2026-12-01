@@ -2,7 +2,8 @@
 use std::cell::{Cell, RefCell};
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 use windows_sys::core::w;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -24,6 +25,7 @@ pub struct ResultPopup {
 
 struct State {
     mouse_token: usize,
+    closed: Arc<AtomicBool>,
     hwnd: Cell<HWND>,
     body: Cell<HWND>,
     hint: Cell<HWND>,
@@ -168,6 +170,7 @@ impl ResultPopup {
     pub fn show(owner: HWND, anchor: RECT, title: &str, text: &str) -> Result<Self, String> {
         let state = Box::new(State {
             mouse_token: NEXT_MOUSE_TOKEN.fetch_add(1, Ordering::Relaxed),
+            closed: Arc::new(AtomicBool::new(false)),
             hwnd: Cell::new(null_mut()),
             body: Cell::new(null_mut()),
             hint: Cell::new(null_mut()),
@@ -261,6 +264,10 @@ impl ResultPopup {
             UpdateWindow(hwnd);
         }
         Ok(popup)
+    }
+
+    pub fn closed_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.state.closed)
     }
 
     pub fn is_open(&self) -> bool {
@@ -547,6 +554,7 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                 GetSysColorBrush(COLOR_WINDOW) as LRESULT
             }
             WM_NCDESTROY => {
+                state.closed.store(true, Ordering::Release);
                 stop_mouse_watch(hwnd, state.mouse_token);
                 state.hwnd.set(null_mut());
                 state.body.set(null_mut());

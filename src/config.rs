@@ -6,6 +6,10 @@ use windows_sys::Win32::{
     Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH},
     UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN},
 };
+mod services;
+pub use services::{
+    new_service_id, read_service_key, save_with_service_keys, validate_services, OnlineService,
+};
 
 pub const ACTIONS: [&str; 3] = ["截图", "OCR 并复制", "截图翻译"];
 pub const ZHIPU_BASE: &str = "https://open.bigmodel.cn/api/paas/v4";
@@ -28,8 +32,7 @@ pub struct Config {
     pub screenshot_directory: Option<PathBuf>,
     pub language: String,
     pub offline: bool,
-    pub base: String,
-    pub model: String,
+    pub online_services: Vec<OnlineService>,
     pub autostart: bool,
     pub auto_update: bool,
     pub update_repo: String,
@@ -43,8 +46,7 @@ impl Default for Config {
             screenshot_directory: None,
             language: "zh-Hans".into(),
             offline: false,
-            base: ZHIPU_BASE.into(),
-            model: ZHIPU_MODEL.into(),
+            online_services: vec![OnlineService::legacy(ZHIPU_BASE, ZHIPU_MODEL)],
             autostart: true,
             auto_update: true,
             update_repo: "huanghu996/SnipText".into(),
@@ -143,10 +145,33 @@ fn location() -> Result<PathBuf, String> {
 
 pub fn load() -> Result<Config, String> {
     match fs::read(location()?) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("读取设置失败：{e}")),
+        Ok(bytes) => decode(&bytes).map_err(|e| format!("读取设置失败：{e}")),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
         Err(e) => Err(format!("读取设置失败：{e}")),
     }
+}
+
+fn decode(bytes: &[u8]) -> serde_json::Result<Config> {
+    let fields: serde_json::Value = serde_json::from_slice(bytes)?;
+    let legacy = fields.get("online_services").is_none();
+    if legacy {
+        #[derive(Deserialize)]
+        struct LegacyTranslation {
+            base: Option<String>,
+            model: Option<String>,
+        }
+        let old: LegacyTranslation = serde_json::from_value(fields.clone())?;
+        let mut cfg: Config = serde_json::from_value(fields)?;
+        let base = old.base.as_deref().unwrap_or(ZHIPU_BASE);
+        let model = old.model.as_deref().unwrap_or(ZHIPU_MODEL);
+        cfg.online_services = if base.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![OnlineService::legacy(base, model)]
+        };
+        return Ok(cfg);
+    }
+    serde_json::from_value(fields)
 }
 
 pub fn save(cfg: &Config) -> Result<(), String> {
@@ -170,24 +195,8 @@ pub fn save(cfg: &Config) -> Result<(), String> {
     Ok(())
 }
 
-pub fn save_with_key(cfg: &Config, key: &str, previous_key: &str) -> Result<(), String> {
-    if key == previous_key {
-        return save(cfg);
-    }
-    write_key(&cfg.base, key)?;
-    if let Err(error) = save(cfg) {
-        write_key(&cfg.base, previous_key)?;
-        return Err(error);
-    }
-    Ok(())
-}
-
-fn credential_name(base: &str) -> Vec<u16> {
-    wide(&format!("SnipText/{}", base.trim_end_matches('/')))
-}
-
-pub fn read_key(base: &str) -> Result<String, String> {
-    let target = credential_name(base);
+fn read_credential(target: &str) -> Result<String, String> {
+    let target = wide(target);
     let mut value = ptr::null_mut();
     unsafe {
         if CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut value) == 0 {
@@ -214,8 +223,8 @@ pub fn read_key(base: &str) -> Result<String, String> {
     }
 }
 
-pub fn write_key(base: &str, secret: &str) -> Result<(), String> {
-    let mut target = credential_name(base);
+fn write_credential(target: &str, secret: &str) -> Result<(), String> {
+    let mut target = wide(target);
     unsafe {
         if secret.is_empty() {
             if CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) != 0
@@ -269,16 +278,19 @@ mod tests {
     }
     #[test]
     fn older_settings_keep_their_provider_and_show_all_toolbar_buttons() {
-        let old: Config = serde_json::from_str(r#"{"base":"https://example.org/v1","model":"custom","keys":["Alt+X","Alt+Y","Alt+Z"]}"#).unwrap();
+        let old = decode(br#"{"base":"https://example.org/v1","model":"custom","keys":["Alt+X","Alt+Y","Alt+Z"]}"#).unwrap();
         assert_eq!(old.toolbar_buttons, [true; 5]);
         assert_eq!(old.screenshot_directory, None);
         assert_eq!(
-            (old.base.as_str(), old.model.as_str()),
+            (
+                old.online_services[0].base.as_str(),
+                old.online_services[0].model.as_str()
+            ),
             ("https://example.org/v1", "custom")
         );
         assert_eq!(old.keys[0], "Alt+X");
         let mut new = Config::default();
-        assert_eq!(new.model, ZHIPU_MODEL);
+        assert_eq!(new.online_services[0].model, ZHIPU_MODEL);
         new.toolbar_buttons = [true, false, true, true, false];
         new.screenshot_directory = Some(PathBuf::from(r"D:\项目 截图"));
         let reloaded: Config = serde_json::from_slice(&serde_json::to_vec(&new).unwrap()).unwrap();

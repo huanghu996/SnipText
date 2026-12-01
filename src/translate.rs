@@ -1,7 +1,9 @@
+use crate::config::OnlineService;
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -33,7 +35,103 @@ fn completions_url(base: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-pub fn online(text: &str, base: &str, model: &str, key: &str) -> Result<String, String> {
+const ONLINE_TIMEOUT: Duration = Duration::from_secs(60);
+const CANCELLED: &str = "翻译已取消。";
+
+pub fn online_with_fallback(
+    text: &str,
+    services: &[OnlineService],
+    cancelled: &AtomicBool,
+) -> Result<String, String> {
+    translate_in_order(
+        text,
+        services,
+        cancelled,
+        ONLINE_TIMEOUT,
+        crate::config::read_service_key,
+    )
+}
+
+fn translate_in_order(
+    text: &str,
+    services: &[OnlineService],
+    cancelled: &AtomicBool,
+    timeout: Duration,
+    mut read_key: impl FnMut(&OnlineService) -> Result<String, String>,
+) -> Result<String, String> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err(CANCELLED.into());
+    }
+    if text.trim().is_empty() {
+        return Err("没有可翻译的文字。".into());
+    }
+    if services.is_empty() {
+        return Err("请在设置的“翻译”页添加在线翻译服务。".into());
+    }
+    let mut failures = Vec::new();
+    for (index, service) in services.iter().enumerate() {
+        if cancelled.load(Ordering::Acquire) {
+            return Err(CANCELLED.into());
+        }
+        let result = match read_key(service) {
+            Ok(key) => online_request(
+                text,
+                &service.base,
+                &service.model,
+                &key,
+                timeout,
+                cancelled,
+            ),
+            Err(_) => Err("无法读取此服务的 Windows 凭据。".into()),
+        };
+        if cancelled.load(Ordering::Acquire) {
+            return Err(CANCELLED.into());
+        }
+        match result {
+            Ok(translation) => return Ok(translation),
+            Err(reason) => {
+                let name: String = service
+                    .name
+                    .trim()
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(80)
+                    .collect();
+                let name = if name.is_empty() {
+                    format!("服务 {}", index + 1)
+                } else {
+                    name
+                };
+                failures.push(format!("{name}：{reason}"));
+            }
+        }
+    }
+    Err(format!(
+        "所有在线翻译服务均未完成请求。\n{}",
+        failures.join("\n")
+    ))
+}
+
+#[cfg(test)]
+fn online(text: &str, base: &str, model: &str, key: &str) -> Result<String, String> {
+    online_request(
+        text,
+        base,
+        model,
+        key,
+        ONLINE_TIMEOUT,
+        &AtomicBool::new(false),
+    )
+}
+
+fn online_request(
+    text: &str,
+    base: &str,
+    model: &str,
+    key: &str,
+    timeout: Duration,
+    cancelled: &AtomicBool,
+) -> Result<String, String> {
     if text.trim().is_empty() {
         return Err("没有可翻译的文字。".into());
     }
@@ -47,10 +145,12 @@ pub fn online(text: &str, base: &str, model: &str, key: &str) -> Result<String, 
         && url.host_str() == Some("open.bigmodel.cn")
         && url.port_or_known_default() == Some(443)
     {
-        return Err("请在设置中点击“获取智谱密钥”，填入自己的智谱 API Key，保存后再次框选。".into());
+        return Err(
+            "请在设置中点击“获取智谱密钥”，填入自己的智谱 API Key，保存后再次框选。".into(),
+        );
     }
     let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(60))
+        .timeout(timeout)
         .timeout_connect(Duration::from_secs(8))
         .redirects(0)
         .build();
@@ -69,6 +169,11 @@ pub fn online(text: &str, base: &str, model: &str, key: &str) -> Result<String, 
         ],
         "stream": false
     });
+    // A window may close while the worker reads this service's credentials
+    // or prepares the request. Check again immediately before transmitting.
+    if cancelled.load(Ordering::Acquire) {
+        return Err(CANCELLED.into());
+    }
     let response = match request.send_json(body) {
         Ok(response) if (200..300).contains(&response.status()) => response,
         Ok(response) => return Err(status_message(response.status())),
@@ -285,8 +390,10 @@ mod tests {
         assert!(!supports_offline("zh-Hant", "Hello"));
     }
     use std::io::{BufRead, BufReader};
-    use std::net::TcpListener;
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
     use std::thread;
+    use std::time::Instant;
 
     const FLASH: &str = "glm-4-flash-250414";
 
@@ -326,37 +433,43 @@ mod tests {
         assert!(completions_url("https://user:password@example.com").is_err());
     }
 
+    fn read_request(socket: &TcpStream) -> (String, Option<String>, Value) {
+        let mut input = BufReader::new(socket);
+        let mut request = String::new();
+        input.read_line(&mut request).unwrap();
+        let mut length = None;
+        let mut authorization = None;
+        loop {
+            let mut header = String::new();
+            if input.read_line(&mut header).unwrap() == 0 || header == "\r\n" {
+                break;
+            }
+            if let Some((name, value)) = header.trim().split_once(':') {
+                if name.eq_ignore_ascii_case("content-length") {
+                    length = Some(value.trim().parse::<usize>().unwrap());
+                } else if name.eq_ignore_ascii_case("authorization") {
+                    authorization = Some(value.trim().to_owned());
+                }
+            }
+        }
+        let mut payload = vec![0; length.unwrap()];
+        input.read_exact(&mut payload).unwrap();
+        (
+            request,
+            authorization,
+            serde_json::from_slice(&payload).unwrap(),
+        )
+    }
+
     fn mock(status: &str, body: &str, auth: bool) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}/api/paas/v4", listener.local_addr().unwrap());
         let response = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
-            let mut input = BufReader::new(&socket);
-            let mut first = String::new();
-            input.read_line(&mut first).unwrap();
+            let (first, bearer, data) = read_request(&socket);
             assert!(first.starts_with("POST /api/paas/v4/chat/completions "));
-            let mut length = 0;
-            let mut bearer = false;
-            loop {
-                let mut header = String::new();
-                if input.read_line(&mut header).unwrap() == 0 || header == "\r\n" {
-                    break;
-                }
-                if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
-                    length = value.trim().parse::<usize>().unwrap();
-                }
-                if header
-                    .trim()
-                    .eq_ignore_ascii_case("authorization: Bearer fixture-key")
-                {
-                    bearer = true;
-                }
-            }
-            let mut payload = vec![0; length];
-            input.read_exact(&mut payload).unwrap();
-            let data: Value = serde_json::from_slice(&payload).unwrap();
-            assert_eq!(bearer, auth);
+            assert_eq!(bearer.as_deref(), auth.then_some("Bearer fixture-key"));
             assert_eq!(data.as_object().unwrap().len(), 3);
             assert_eq!(data["stream"], false);
             assert_eq!(data["messages"].as_array().unwrap().len(), 2);
@@ -368,6 +481,184 @@ mod tests {
             socket.write_all(response.as_bytes()).unwrap();
         });
         address
+    }
+
+    // Every service shares an endpoint, so matching credential identity by URL
+    // instead of service ID would send the wrong authorization on the wire.
+    fn fallback_server(
+        replies: Vec<(u16, &'static str)>,
+        cancel_on_first: Option<Arc<AtomicBool>>,
+    ) -> (String, thread::JoinHandle<Vec<(String, Option<String>)>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let mut requests = Vec::new();
+            let mut stalled = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(6);
+            for (status, body) in replies {
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((socket, _)) => break socket,
+                        Err(e)
+                            if e.kind() == std::io::ErrorKind::WouldBlock
+                                && Instant::now() < deadline =>
+                        {
+                            thread::sleep(Duration::from_millis(5))
+                        }
+                        Err(e) => panic!("expected a loopback request: {e}"),
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let (line, key, json) = read_request(&stream);
+                assert!(line.starts_with("POST /v1/chat/completions "));
+                assert_eq!(json["messages"][1]["content"], "Translate this.");
+                requests.push((json["model"].as_str().unwrap().to_owned(), key));
+                if let Some(flag) = &cancel_on_first {
+                    flag.store(true, Ordering::Release);
+                }
+                if status == 0 {
+                    // Keep this connection open until the next candidate arrives.
+                    stalled.push(stream);
+                } else {
+                    write!(stream, "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                }
+            }
+            requests
+        });
+        (base, server)
+    }
+
+    fn service(id: &str, base: &str) -> OnlineService {
+        OnlineService {
+            id: id.into(),
+            name: format!("测试服务 {id}"),
+            base: base.into(),
+            model: format!("model-{id}"),
+        }
+    }
+
+    #[test]
+    fn fallback_in_order_keeps_each_credential_separate_and_stops_at_success() {
+        let success = r#"{"choices":[{"message":{"content":"译文"}}]}"#;
+        let (base, server) = fallback_server(
+            vec![(0, ""), (429, "private-response"), (200, success)],
+            None,
+        );
+        let services = ["slow", "limited", "winner", "unused"].map(|id| service(id, &base));
+        let mut lookups = Vec::new();
+        let result = translate_in_order(
+            "Translate this.",
+            &services,
+            &AtomicBool::new(false),
+            Duration::from_millis(450),
+            |s| {
+                lookups.push(s.id.clone());
+                Ok(format!("key-{}", s.id))
+            },
+        )
+        .unwrap();
+        assert_eq!(result, "译文");
+        assert_eq!(lookups, ["slow", "limited", "winner"]);
+        assert_eq!(
+            server.join().unwrap(),
+            ["slow", "limited", "winner"]
+                .map(|id| (format!("model-{id}"), Some(format!("Bearer key-{id}"))))
+        );
+    }
+
+    #[test]
+    fn reports_each_failed_service_without_keys_raw_bodies_or_credential_errors() {
+        let (base, server) = fallback_server(
+            vec![
+                (401, "secret-provider-body"),
+                (503, "secret-provider-body"),
+                (200, r#"{"choices":[{"message":{"content":"  "}}]}"#),
+            ],
+            None,
+        );
+        let services = ["credential", "login", "unavailable", "empty"].map(|id| service(id, &base));
+        let error = translate_in_order(
+            "Translate this.",
+            &services,
+            &AtomicBool::new(false),
+            Duration::from_secs(2),
+            |s| {
+                if s.id == "credential" {
+                    Err("secret-credential-error".into())
+                } else {
+                    Ok("secret-header".into())
+                }
+            },
+        )
+        .unwrap_err();
+        for name in &services {
+            assert!(error.contains(&name.name));
+        }
+        for hint in ["401", "503", "为空", "无法读取"] {
+            assert!(error.contains(hint), "{error}");
+        }
+        assert!(!error.contains("secret"));
+        assert_eq!(server.join().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn cancellation_before_or_during_an_attempt_never_tries_the_next_provider() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let (base, server) = fallback_server(vec![(500, "do not retry")], Some(flag.clone()));
+        let services = ["first", "next"].map(|id| service(id, &base));
+        let mut count = 0;
+        let error = translate_in_order(
+            "Translate this.",
+            &services,
+            &flag,
+            Duration::from_secs(2),
+            |_| {
+                count += 1;
+                Ok(String::new())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error, CANCELLED);
+        assert_eq!(count, 1);
+        assert_eq!(server.join().unwrap().len(), 1);
+        let skipped = translate_in_order(
+            "Translate this.",
+            &services,
+            &flag,
+            Duration::from_secs(2),
+            |_| panic!("cancelled task should not load keys"),
+        );
+        assert_eq!(skipped.unwrap_err(), CANCELLED);
+        // Cancellation during credential lookup must prevent even the first POST.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let target = service(
+            "single",
+            &format!("http://{}", listener.local_addr().unwrap()),
+        );
+        let flag = AtomicBool::new(false);
+        assert_eq!(
+            translate_in_order(
+                "Translate this.",
+                &[target],
+                &flag,
+                Duration::from_secs(1),
+                |_| {
+                    flag.store(true, Ordering::Release);
+                    Ok("temp".into())
+                }
+            )
+            .unwrap_err(),
+            CANCELLED
+        );
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
     }
 
     #[test]

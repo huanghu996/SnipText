@@ -1,11 +1,12 @@
-use crate::config::{
-    self, wide, Config, ACTIONS, LANGUAGES, ZHIPU_BASE, ZHIPU_KEYS_PAGE, ZHIPU_MODEL,
-};
+use crate::config::{wide, Config, ACTIONS, LANGUAGES, ZHIPU_KEYS_PAGE};
 use crate::save_image;
 use std::{cell::Cell, mem, path::PathBuf, ptr};
 mod appearance;
+mod services;
 mod surface;
 use appearance::TextRole;
+use services::ServiceEditor;
+pub use services::{MOVE_SERVICE_DOWN, SERVICE_LIST};
 use surface::{Child, Surface};
 use windows_sys::Win32::System::SystemServices::SS_NOPREFIX;
 use windows_sys::Win32::{
@@ -13,8 +14,7 @@ use windows_sys::Win32::{
     Graphics::Gdi::*,
     System::LibraryLoader::GetModuleHandleW,
     UI::{
-        Controls::*, HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::SetFocus, Shell::*,
-        WindowsAndMessaging::*,
+        HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::SetFocus, Shell::*, WindowsAndMessaging::*,
     },
 };
 
@@ -425,9 +425,7 @@ pub struct Settings {
     reset_directory: HWND,
     language: HWND,
     mode: HWND,
-    base: HWND,
-    model: HWND,
-    key: HWND,
+    services: ServiceEditor,
     ocr_status: HWND,
     repair: HWND,
     repo: HWND,
@@ -462,6 +460,11 @@ impl Settings {
             }
             set_text(self.heading, page.title());
             SendMessageW(self.navigation, LB_SETCURSEL, page as usize, 0);
+        }
+        if page == SettingsPage::Translation {
+            if let Err(error) = self.services.read_selection(&self.form.surface) {
+                set_text(self.feedback, &error);
+            }
         }
         self.page = Some(page);
     }
@@ -528,27 +531,18 @@ impl Settings {
         unsafe { SetFocus(self.directory_path) };
     }
 
-    pub fn apply_zhipu(&self) -> Result<(), String> {
-        if get_text(self.base).trim().trim_end_matches('/') != ZHIPU_BASE {
-            let key = config::read_key(ZHIPU_BASE)?;
-            set_text(self.key, &key);
-            unsafe {
-                SendMessageW(self.key, EM_SETMODIFY, 0, 0);
-            }
+    pub fn service_command(&mut self, id: usize) -> Result<(), String> {
+        if self.page != Some(SettingsPage::Translation) {
+            return Ok(());
         }
-        set_text(self.base, ZHIPU_BASE);
-        set_text(self.model, ZHIPU_MODEL);
-        set_text(
-            self.feedback,
-            "已选智谱免费模型。填入你自己的智谱 API Key，点“保存设置”即可。",
-        );
-        unsafe {
-            SetFocus(self.key);
+        if id == GET_ZHIPU_KEY {
+            self.open_zhipu_keys();
+            return Ok(());
         }
-        Ok(())
+        self.services.command(id, &self.form.surface)
     }
 
-    pub fn open_zhipu_keys(&self) {
+    fn open_zhipu_keys(&self) {
         let opened = unsafe {
             ShellExecuteW(
                 self.form.hwnd,
@@ -566,10 +560,7 @@ impl Settings {
             );
         }
     }
-    pub fn edited_key(&self) -> bool {
-        unsafe { SendMessageW(self.key, EM_GETMODIFY, 0, 0) != 0 }
-    }
-    pub unsafe fn new(cfg: &Config, key: &str, feedback: &str) -> Result<Self, String> {
+    pub unsafe fn new(cfg: &Config, feedback: &str) -> Result<Self, String> {
         let form = Form::new("截图翻译助手 · 设置", 700, 486)?;
         form.title("设置", [26, 26, 140, 43], TextRole::Sidebar);
         let navigation = form.control(
@@ -642,24 +633,17 @@ impl Settings {
         let ocr_status = form.label("", [208, 248, 460, 58]);
         let repair = form.button("检查并修复", MENU_REPAIR_OCR, [208, 317, 132, 31]);
 
-        let translate_key = hotkey(SettingsPage::Translation, "截图翻译快捷键", 2);
-        form.label("翻译模式", [208, 135, 175, 24]);
-        let mode = form.combo(214, &MODES, cfg.offline as usize, [385, 129, 283, 110]);
-        form.title("在线翻译服务", [208, 184, 460, 27], TextRole::Section);
-        form.label("API 地址", [208, 230, 100, 23]);
-        let base = form.edit(&cfg.base, 215, [315, 223, 353, 29], ES_AUTOHSCROLL as u32);
-        form.label("模型名称", [208, 270, 100, 23]);
-        let model = form.edit(&cfg.model, 216, [315, 263, 353, 29], ES_AUTOHSCROLL as u32);
-        form.label("API 密钥", [208, 310, 100, 23]);
-        let key = form.edit(
-            key,
-            217,
-            [315, 303, 353, 29],
-            (ES_PASSWORD | ES_AUTOHSCROLL) as u32,
+        form.building_page.set(Some(SettingsPage::Translation));
+        form.label("截图翻译快捷键", [208, 73, 195, 22]);
+        form.label("翻译模式", [427, 73, 241, 22]);
+        let translate_key = form.edit(
+            &cfg.keys[2],
+            212,
+            [208, 100, 195, 29],
+            ES_AUTOHSCROLL as u32,
         );
-        form.button("使用智谱免费模型", APPLY_ZHIPU, [208, 346, 158, 31]);
-        form.button("获取智谱密钥…", GET_ZHIPU_KEY, [375, 346, 148, 31]);
-
+        let mode = form.combo(214, &MODES, cfg.offline as usize, [427, 100, 241, 110]);
+        let services = ServiceEditor::new(&form, &cfg.online_services);
         form.building_page.set(Some(SettingsPage::Updates));
         let startup = form.checkbox(
             "登录 Windows 时启动",
@@ -705,9 +689,7 @@ impl Settings {
             toolbar_buttons,
             language,
             mode,
-            base,
-            model,
-            key,
+            services,
             ocr_status,
             repair,
             repo,
@@ -723,7 +705,8 @@ impl Settings {
         SetFocus(navigation);
         Ok(settings)
     }
-    pub fn values(&self, previous: &Config) -> (Config, String) {
+    pub fn values(&mut self, _previous: &Config) -> (Config, Vec<(String, String)>) {
+        let (online_services, key_edits) = self.services.values(&self.form.surface);
         let checked = |hwnd| unsafe { SendMessageW(hwnd, BM_GETCHECK, 0, 0) != 0 };
         (
             Config {
@@ -734,14 +717,12 @@ impl Settings {
                     .0
                     .into(),
                 offline: sel(self.mode) == 1,
-                base: get_text(self.base).trim().trim_end_matches('/').into(),
-                model: get_text(self.model).trim().into(),
+                online_services,
                 autostart: checked(self.startup),
                 auto_update: checked(self.auto),
                 update_repo: self.update_repo(),
-                ..previous.clone()
             },
-            get_text(self.key).trim().into(),
+            key_edits,
         )
     }
 }

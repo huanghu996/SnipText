@@ -24,6 +24,8 @@ pub(super) struct Child {
 pub(super) struct Surface {
     style: RefCell<Appearance>,
     dpi: Cell<u32>,
+    pub loading_service: Cell<bool>,
+    pub key_edited: Cell<bool>,
     pub children: RefCell<Vec<Child>>,
 }
 
@@ -32,6 +34,8 @@ impl Surface {
         Self {
             style: RefCell::new(Appearance::new(96)),
             dpi: Cell::new(96),
+            loading_service: Cell::new(false),
+            key_edited: Cell::new(false),
             children: RefCell::new(Vec::new()),
         }
     }
@@ -101,6 +105,9 @@ unsafe extern "system" fn settings_surface_proc(
 ) -> LRESULT {
     let surface = &*(data as *const Surface);
     match message {
+        WM_COMMAND if (w >> 16) as u32 == EN_CHANGE => {
+            super::services::edit_changed(hwnd, w & 0xffff, surface);
+        }
         WM_ERASEBKGND => {
             let mut client = mem::zeroed();
             GetClientRect(hwnd, &mut client);

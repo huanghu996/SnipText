@@ -159,14 +159,7 @@ impl App {
             ui::show(s.form.hwnd);
             return;
         }
-        let key = match config::read_key(&self.cfg.base) {
-            Ok(k) => k,
-            Err(e) => {
-                self.warning = e;
-                String::new()
-            }
-        };
-        match unsafe { ui::Settings::new(&self.cfg, &key, &self.warning) } {
+        match unsafe { ui::Settings::new(&self.cfg, &self.warning) } {
             Ok(form) => {
                 form.set_ocr_status(&self.ocr_status, self.ocr_checking);
                 form.set_update_status(&self.update_status, self.checking);
@@ -179,8 +172,7 @@ impl App {
         let Some(form) = &mut self.settings else {
             return Ok(());
         };
-        let (cfg, key) = form.values(&self.cfg);
-        let edited_key = form.edited_key();
+        let (cfg, keys) = form.values(&self.cfg);
         use ui::SettingsPage::{Capture, Ocr, Translation, Updates};
         let hotkey_pages = [Capture, Ocr, Translation];
         let parsed = config::chords(&cfg).map_err(|(index, reason)| {
@@ -191,26 +183,10 @@ impl App {
             form.select_page(Capture);
             return Err("请给截图工具条至少留一个按钮。".into());
         }
-        if !cfg.base.is_empty() {
-            let url = url::Url::parse(&cfg.base).map_err(|_| {
-                form.select_page(Translation);
-                "请输入完整的 API 地址。"
-            })?;
-            let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-            if url.host().is_none()
-                || !(url.scheme() == "https" || url.scheme() == "http" && local)
-                || !url.username().is_empty()
-                || url.password().is_some()
-                || url.query().is_some()
-                || url.fragment().is_some()
-            {
-                form.select_page(Translation);
-                return Err("API 地址须为 HTTPS；本机接口也可使用 HTTP。".into());
-            }
-        } else if !key.is_empty() {
+        config::validate_services(&cfg.online_services).map_err(|error| {
             form.select_page(Translation);
-            return Err("请先填写密钥对应的 API 地址。".into());
-        }
+            error
+        })?;
         update::repo_name(&cfg.update_repo).map_err(|error| {
             form.select_page(Updates);
             error
@@ -234,20 +210,14 @@ impl App {
                     }
                 }
             }
-            let previous = config::read_key(&cfg.base)?;
-            // Switching endpoints never transfers an untouched password field to the new host.
-            let key = if cfg.base != self.cfg.base && !edited_key {
-                previous.clone()
-            } else {
-                key
-            };
             if startup_changed {
                 startup::configure(cfg.autostart).map_err(|e| {
                     form.select_page(Updates);
                     e
                 })?;
             }
-            let saved = config::save_with_key(&cfg, &key, &previous);
+            let saved =
+                config::save_with_service_keys(&cfg, &self.cfg, &keys.into_iter().collect());
             if saved.is_err() && startup_changed {
                 startup::configure(self.cfg.autostart)?;
             }
@@ -386,18 +356,18 @@ impl App {
             popup.set_text("离线翻译支持英语译简中。可以在托盘设置中切换到在线翻译，再次框选。");
             return;
         }
-        if !cfg.offline && (cfg.base.is_empty() || cfg.model.is_empty()) {
-            popup.set_text("请在托盘设置中选择翻译服务并保存，再次框选即可翻译。");
+        if !cfg.offline && cfg.online_services.is_empty() {
+            popup.set_text("请在设置的「翻译」页添加一个在线服务，保存后再框选。");
             return;
         }
         popup.set_text("正在翻译…");
+        let closed = popup.closed_flag();
         self.busy = true;
         thread::spawn(move || {
             let result = if cfg.offline {
                 translate::offline(&source)
             } else {
-                config::read_key(&cfg.base)
-                    .and_then(|key| translate::online(&source, &cfg.base, &cfg.model, &key))
+                translate::online_with_fallback(&source, &cfg.online_services, &closed)
             };
             send(Event::Translated(token, result));
         });
@@ -412,18 +382,6 @@ impl App {
                     if let Some(s) = &self.settings {
                         ui::set_text(s.feedback, &e);
                     }
-                }
-            }
-            ui::APPLY_ZHIPU => {
-                if let Some(s) = &self.settings {
-                    if let Err(error) = s.apply_zhipu() {
-                        ui::set_text(s.feedback, &error);
-                    }
-                }
-            }
-            ui::GET_ZHIPU_KEY => {
-                if let Some(s) = &self.settings {
-                    s.open_zhipu_keys();
                 }
             }
             ui::CHOOSE_SCREENSHOT_DIRECTORY => {
@@ -441,6 +399,13 @@ impl App {
             ui::SETTINGS_NAVIGATION => {
                 if let Some(s) = &mut self.settings {
                     s.navigation_changed();
+                }
+            }
+            ui::APPLY_ZHIPU | ui::GET_ZHIPU_KEY | ui::SERVICE_LIST..=ui::MOVE_SERVICE_DOWN => {
+                if let Some(s) = &mut self.settings {
+                    if let Err(error) = s.service_command(id) {
+                        ui::set_text(s.feedback, &error);
+                    }
                 }
             }
             ui::MENU_REPAIR_OCR => self.check_ocr(true),
