@@ -1,50 +1,52 @@
 # SnipText
 
-SnipText 是一款 Windows 上的截图、**文字识别**和**翻译**工具。它待在托盘里，按快捷键框选屏幕上的一块区域就能用。
+**English** | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md)
 
-[下载安装包](https://github.com/huanghu996/SnipText/releases/latest/download/SnipText-Setup-x64.exe) · [使用文档](https://huanghu996.github.io/SnipText/) · [版本记录](https://github.com/huanghu996/SnipText/releases)
+SnipText is a screenshot, **text recognition (OCR)** and **translation** tool for Windows. It lives in the system tray: press a hotkey, select an area of the screen, and you're done.
 
-主要特性：
+[Download installer](https://github.com/huanghu996/SnipText/releases/latest/download/SnipText-Setup-x64.exe) · [Documentation (Chinese)](https://huanghu996.github.io/SnipText/) · [Releases](https://github.com/huanghu996/SnipText/releases)
 
-- **截图**：点两下或拖选、跨屏选区、复制图片、保存 PNG、HDR 屏幕自动转换
-- **文字识别**：离线识别、中英混排、繁体中文、日语、韩语、俄语、识别后自动复制
-- **翻译**：自带离线英译中、兼容 Chat Completions 的在线服务、多个服务按顺序依次尝试
+Highlights:
 
-## 安装
+- **Screenshots**: click twice or drag to select, select across monitors, copy as image, save as PNG, automatic HDR conversion
+- **Text recognition**: works offline, mixed Chinese and English, Traditional Chinese, Japanese, Korean, Russian, copies the result automatically
+- **Translation**: built-in offline English-to-Chinese, any Chat Completions–compatible online service, multiple services tried in order
 
-下载 [SnipText-Setup-x64.exe](https://github.com/huanghu996/SnipText/releases/latest/download/SnipText-Setup-x64.exe) 运行即可，适用于 64 位 Windows。装好后程序会自己检查更新。
+## Installation
 
-## 使用方法
+Download and run [SnipText-Setup-x64.exe](https://github.com/huanghu996/SnipText/releases/latest/download/SnipText-Setup-x64.exe). It runs on 64-bit Windows and checks for updates on its own once installed.
 
-详细用法请看文档 [👉 点此跳转文档](https://huanghu996.github.io/SnipText/)
+## Usage
 
-SnipText 启动后，托盘里会出现一个图标。双击打开设置，右键打开菜单。
+For the full guide, see the [documentation 👉](https://huanghu996.github.io/SnipText/) (in Chinese).
 
-| 功能 | 默认快捷键 | 说明 |
+Once SnipText is running, an icon appears in the tray. Double-click it to open the settings; right-click it to open the menu.
+
+| Feature | Default hotkey | Description |
 |---|---|---|
-| 截图 | `Alt + A` | 框好后在工具条上点「完成」复制图片，点「保存」存成 PNG。按 `Enter` 复制，按 `Esc` 取消。 |
-| 文字识别 | `Alt + S` | 框好就开始识别，文字会自动复制到剪贴板，可以直接粘贴。 |
-| 截图翻译 | `Alt + Q` | 框好就识别并翻译。英文默认译成中文，中文默认译成英文。 |
+| Screenshot | `Alt + A` | After selecting, click "Done" on the toolbar to copy the image, or "Save" to save it as a PNG. Press `Enter` to copy, `Esc` to cancel. |
+| Text recognition | `Alt + S` | Recognition starts as soon as you finish selecting. The text is copied to the clipboard automatically, ready to paste. |
+| Screenshot translation | `Alt + Q` | Recognizes and translates as soon as you finish selecting. English is translated to Chinese and Chinese to English by default. |
 
-结果窗跟在选区旁边。点窗外或按 `Esc` 关闭。
+The result window appears next to the selection. Click outside it or press `Esc` to close it.
 
-不配置在线服务也能把英文翻成中文，断网也可以用。要翻其他语言，在设置的「翻译」页添加在线服务，参见 [翻译](https://huanghu996.github.io/SnipText/translate.html)。
+English-to-Chinese translation works without any online service, even offline. To translate other languages, add an online service on the "Translate" page of the settings; see [Translation](https://huanghu996.github.io/SnipText/translate.html).
 
-## 从源码编译
+## Building from source
 
-需要 Windows x64、稳定版 Rust、MSVC Build Tools 和 Windows SDK。
+Requires Windows x64, stable Rust, MSVC Build Tools and the Windows SDK.
 
 ```powershell
 cargo build --locked --release
 ```
 
-测试、制作安装包和发布流程见 [开发与发布](https://huanghu996.github.io/SnipText/development.html)。
+For testing, packaging and the release process, see [Development and releases](https://huanghu996.github.io/SnipText/development.html).
 
-## 感谢
+## Acknowledgements
 
-- [XCap](https://github.com/nashaofu/xcap) 和 [windows-rs](https://github.com/microsoft/windows-rs)：截图和系统接口
-- [RapidOCR-json](https://github.com/hiroi-sora/RapidOCR-json)：运行 PaddleOCR 模型进行文字识别
-- [Argos Translate](https://github.com/argosopentech/argospm-index)：本地英译中模型
-- [ring](https://github.com/briansmith/ring)：加密配置备份
+- [XCap](https://github.com/nashaofu/xcap) and [windows-rs](https://github.com/microsoft/windows-rs): screen capture and system APIs
+- [RapidOCR-json](https://github.com/hiroi-sora/RapidOCR-json): runs the PaddleOCR models for text recognition
+- [Argos Translate](https://github.com/argosopentech/argospm-index): local English-to-Chinese model
+- [ring](https://github.com/briansmith/ring): encrypted configuration backups
 
-各组件的授权说明随安装包一起分发，也可以在设置的「关于我们」里查看。
+License notices for each component ship with the installer and can also be viewed under "About" in the settings.
