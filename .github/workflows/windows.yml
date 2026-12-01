@@ -1,20 +1,35 @@
 name: Windows build and tests
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
   test:
     runs-on: windows-latest
+    timeout-minutes: 30
     env:
+      RUSTUP_TOOLCHAIN: stable
+      CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
       RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update
-      - run: cargo +stable test --target x86_64-pc-windows-msvc --locked --release
-      - run: cargo +stable build --target x86_64-pc-windows-msvc --locked --release
+      - name: Prepare verified OCR and offline translation components
+        run: ./scripts/prepare-test-assets.ps1
+      - name: Run Windows regression tests
+        id: regression
+        run: ./scripts/test-windows.ps1 -LogPath "$env:RUNNER_TEMP/windows-tests.log"
+      - name: Upload individual test results
+        if: ${{ !cancelled() && steps.regression.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Windows-test-results
+          path: ${{ runner.temp }}/windows-tests.log
+          if-no-files-found: warn
+      - run: cargo build --locked --release
       - uses: actions/upload-artifact@v4
         with:
           name: SnipText-windows-x64
           path: target/x86_64-pc-windows-msvc/release/sniptext.exe
-      - shell: pwsh
+      - name: Test updater installation, rollback and tamper detection
+        shell: pwsh
         run: ./scripts/test-update-helper.ps1

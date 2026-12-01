@@ -66,13 +66,27 @@
 
 设置最后的「关于我们」里可以查看开源组件和第三方许可，也可以访问作者主页，看看其他项目。[作者的 GitHub](https://github.com/huanghu996)
 
+## 怎么看自动测试结果
+
+每次推送代码，或者有人提交、更新拉取请求（PR），GitHub 都会在 Windows 上运行测试。点开一次运行就能看有多少项通过，页面下方的 **Windows-test-results** 可以下载逐项结果。有仓库写入权限的人也可以点 **Run workflow** 手动运行。[查看 Windows 自动测试](https://github.com/huanghu996/SnipText/actions/workflows/windows.yml)
+
+当前 115 项 Rust 测试里，GitHub 会跑 112 项。它会下载并校验正式发布的文字识别包和离线翻译包，用样图检查识别结果。在线翻译用模拟接口测试，无需个人 API 密钥。随后还会单独检查更新能否安装、安装失败后能否回滚，以及更新文件被改动时能否拒绝安装。
+
+其余 3 项单独运行。鼠标框选要在交互式 Windows 桌面上试。HDR 截图要在有相应显卡和显示器的电脑上看。还有一项会专门让程序从公网下载并修复识别组件。
+
+想在自己的 Windows x64 电脑上跑一遍，先安装稳定版 Rust、MSVC Build Tools 和 Windows SDK，然后在项目根目录打开 PowerShell。第一条命令准备测试用的公开组件，第二条命令运行测试。
+
+```powershell
+./scripts/prepare-test-assets.ps1
+./scripts/test-windows.ps1
+```
+
 <details>
 <summary>从源码编译，或发布新版本</summary>
 
 在 Windows x64 上安装稳定版 Rust、MSVC Build Tools 和 Windows SDK。制作安装包还需要 Inno Setup 6。在项目根目录打开 PowerShell 后执行以下命令。
 
 ```powershell
-cargo test --locked --release
 cargo build --locked --release
 .\scripts\prepare-ocr.ps1
 .\scripts\package-ocr.ps1
