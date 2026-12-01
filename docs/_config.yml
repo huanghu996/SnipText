@@ -1,0 +1,16 @@
+title: SnipText
+description: Windows 上的截图、文字识别和翻译工具
+lang: zh-CN
+theme: minima
+header_pages:
+  - screenshot.md
+  - ocr.md
+  - translate.md
+  - settings.md
+  - faq.md
+  - development.md
+defaults:
+  - scope:
+      path: ""
+    values:
+      layout: page
