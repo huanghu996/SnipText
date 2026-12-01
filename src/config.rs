@@ -12,8 +12,8 @@ pub const ZHIPU_BASE: &str = "https://open.bigmodel.cn/api/paas/v4";
 pub const ZHIPU_MODEL: &str = "glm-4-flash-250414";
 pub const ZHIPU_KEYS_PAGE: &str = "https://bigmodel.cn/usercenter/proj-mgmt/apikeys";
 pub const LANGUAGES: [(&str, &str); 6] = [
-    ("en", "英语"),
-    ("zh-Hans", "简体中文"),
+    ("zh-Hans", "中英文（默认）"),
+    ("en", "英语专用"),
     ("zh-Hant", "繁體中文"),
     ("ja", "日本語"),
     ("ko", "한국어"),
@@ -39,7 +39,7 @@ impl Default for Config {
         Self {
             keys: ["Alt+A".into(), "Alt+S".into(), "Alt+Q".into()],
             toolbar_buttons: [true; 5],
-            language: "en".into(),
+            language: "zh-Hans".into(),
             offline: false,
             base: ZHIPU_BASE.into(),
             model: ZHIPU_MODEL.into(),
@@ -218,6 +218,9 @@ mod tests {
     #[test]
     fn defaults_and_conflicts() {
         let mut cfg = Config::default();
+        assert_eq!(cfg.language, "zh-Hans");
+        let saved: Config = serde_json::from_str(r#"{"language":"en"}"#).unwrap();
+        assert_eq!(saved.language, "en");
         assert_eq!(chords(&cfg).unwrap().map(|c| c.key), [65, 83, 81]);
         cfg.keys[1] = " a + ALT ".into();
         assert!(chords(&cfg).is_err());

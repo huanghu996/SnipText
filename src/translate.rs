@@ -118,6 +118,54 @@ fn status_message(status: u16) -> String {
     format!("在线翻译失败（HTTP {status}）。{hint}")
 }
 
+pub(crate) fn supports_offline(language: &str, source: &str) -> bool {
+    if language != "zh-Hans" {
+        return language == "en";
+    }
+
+    // The default bilingual OCR can return either script in the same crop.
+    // Latin-only text is eligible for the English model. The script alone
+    // cannot distinguish languages that share the Latin alphabet.
+    let other_script = source.chars().any(|c| {
+        c.is_alphabetic()
+            && !matches!(c, 'A'..='Z' | 'a'..='z' | '\u{00c0}'..='\u{024f}'
+                | '\u{0300}'..='\u{036f}' | '\u{1e00}'..='\u{1eff}' | '\u{fb00}'..='\u{fb06}')
+    });
+    if other_script {
+        return false;
+    }
+    source.split_whitespace().any(|token| {
+        let word = token.trim_matches(|c| {
+            matches!(
+                c,
+                '.' | ','
+                    | ';'
+                    | ':'
+                    | '!'
+                    | '?'
+                    | '"'
+                    | '\''
+                    | '('
+                    | ')'
+                    | '['
+                    | ']'
+                    | '‘'
+                    | '’'
+                    | '“'
+                    | '”'
+                    | '–'
+                    | '—'
+            )
+        });
+        // File paths, URLs, identifiers with digits and pure numbers do not
+        // provide a word, but may still appear alongside English prose.
+        word.chars().any(char::is_alphabetic)
+            && word.chars().all(|c| {
+                c.is_alphabetic() || matches!(c, '-' | '\'' | '’' | '\u{0300}'..='\u{036f}')
+            })
+    })
+}
+
 pub fn offline(text: &str) -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|_| "无法定位程序目录。")?;
     run_offline(
@@ -206,6 +254,38 @@ fn exchange(mut child: Child, text: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_eligibility_preserves_manual_english_and_checks_bilingual_ocr_text() {
+        for source in [
+            "Hello world!",
+            "Open the café’s menu — 2.0",
+            "My re\u{301}sume\u{301}.",
+            "See https://example.com",
+        ] {
+            assert!(supports_offline("zh-Hans", source), "{source}");
+        }
+        for source in [
+            "",
+            "2026-12-01",
+            "123.45%",
+            "https://example.com/a",
+            r"C:\User\notes.txt",
+            "output_01.json",
+            "Mixed 中文",
+            "カタカナ ABC",
+            "한글",
+            "Сохранить",
+            "Ελληνικά",
+            "Arabic العربية",
+            "𠮷 OK",
+        ] {
+            assert!(!supports_offline("zh-Hans", source), "{source}");
+        }
+        assert!(supports_offline("en", "手动选择英语"));
+        assert!(!supports_offline("ja", "Save"));
+        assert!(!supports_offline("zh-Hant", "Hello"));
+    }
     use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
     use std::thread;

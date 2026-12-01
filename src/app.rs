@@ -1,7 +1,9 @@
 use crate::{
     capture,
     config::{self, wide, Chord, Config, ACTIONS, LANGUAGES},
-    ocr, save_image, startup, translate, ui, update,
+    ocr,
+    ocr_popup::OcrPopup,
+    save_image, startup, translate, ui, update,
 };
 use std::{
     collections::HashMap,
@@ -128,6 +130,7 @@ struct App {
     bindings: Bindings,
     settings: Option<ui::Settings>,
     result: Option<ui::ResultForm>,
+    ocr_popup: Option<(u64, OcrPopup)>,
     warning: String,
     running: bool,
     busy: bool,
@@ -264,6 +267,8 @@ impl App {
             return;
         }
         use capture::CaptureAction;
+        // Hide the previous result before the desktop is frozen for the next selection.
+        self.ocr_popup.take();
         let selection = if index == 0 {
             let [copy, cancel, save, ocr, translate] = self.cfg.toolbar_buttons;
             capture::select_with_toolbar(&capture::ToolbarOptions {
@@ -279,9 +284,9 @@ impl App {
             } else {
                 CaptureAction::Translate
             };
-            capture::select_region().map(|crop| crop.map(|img| (img, action)))
+            capture::select_region().map(|crop| crop.map(|(img, area)| (img, action, area)))
         };
-        let (crop, action) = match selection {
+        let (crop, action, area) = match selection {
             Ok(Some(selection)) => selection,
             Ok(None) => return,
             Err(e) => {
@@ -343,8 +348,16 @@ impl App {
             );
             r.busy(true);
             ui::show(r.form.hwnd);
-        } else if self.ocr_checking {
-            self.notify("正在准备文字识别。准备好后会把选区里的文字复制给你。");
+        } else {
+            let status = if self.ocr_checking {
+                "正在准备文字识别…"
+            } else {
+                "正在识别文字…"
+            };
+            match OcrPopup::show(self.hwnd, area, status) {
+                Ok(popup) => self.ocr_popup = Some((token, popup)),
+                Err(_) => self.notify("未能显示结果窗口，识别到的文字仍会复制到剪贴板。"),
+            }
         }
         self.busy = true;
         let lang = self.cfg.language.clone();
@@ -365,7 +378,7 @@ impl App {
             return;
         }
         let offline = r.offline();
-        if offline && r.language != "en" {
+        if offline && !translate::supports_offline(&r.language, &r.source) {
             r.update_text(r.source.clone(), String::new());
             ui::set_text(
                 r.status,
@@ -580,7 +593,7 @@ impl App {
             return;
         }
         if self.staged.is_some() {
-            self.update_status("更新已就绪。关闭设置和翻译窗口后将自动安装。");
+            self.update_status("更新已就绪。关闭设置、翻译和识别结果窗口后会自动安装。");
             return;
         }
         self.checking = true;
@@ -598,6 +611,7 @@ impl App {
             || self.installing
             || self.settings.is_some()
             || self.result.is_some()
+            || self.ocr_popup.as_ref().is_some_and(|(_, p)| p.is_open())
             || self.updates.is_some()
         {
             return;
@@ -673,7 +687,7 @@ impl App {
                     Ok(None) => self.update_status("已是最新正式版。"),
                     Ok(Some(staged)) => {
                         self.update_status(&format!(
-                            "{} 版已校验。关闭设置和翻译窗口后将自动安装。",
+                            "{} 版已校验。关闭设置、翻译和识别结果窗口后会自动安装。",
                             staged.version
                         ));
                         self.staged = Some(staged);
@@ -719,9 +733,26 @@ impl App {
             Event::Recognized(token, to_translate, out) => {
                 self.busy = false;
                 if !to_translate {
-                    match out.and_then(|text| capture::copy_text(&text)) {
-                        Ok(()) => self.notify("识别文字已复制。"),
-                        Err(e) => self.report(&e),
+                    let (message, fallback) = match out {
+                        Ok(text) => match capture::copy_text(&text) {
+                            Ok(()) => (text, "识别文字已复制。"),
+                            Err(_) => (
+                                format!("剪贴板正忙，文字未复制。\r\n\r\n{text}"),
+                                "剪贴板正忙，文字未复制。",
+                            ),
+                        },
+                        Err(e) => (e, ""),
+                    };
+                    match self.ocr_popup.as_mut() {
+                        Some((id, popup)) if *id == token => {
+                            popup.set_text(&message);
+                        }
+                        None => self.report(if fallback.is_empty() {
+                            &message
+                        } else {
+                            fallback
+                        }),
+                        _ => (),
                     }
                 } else if self.visible_generation == token {
                     if let Some(r) = &mut self.result {
@@ -793,6 +824,7 @@ pub fn run() -> Result<(), String> {
             bindings: Bindings::new(hwnd),
             settings: None,
             result: None,
+            ocr_popup: None,
             warning,
             running: true,
             busy: false,

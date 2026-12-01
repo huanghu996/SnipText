@@ -546,17 +546,17 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
 }
 
 /// Called on the desktop UI thread, with per-monitor V2 DPI awareness.
-pub fn select_region() -> Result<Option<Crop>, String> {
-    Ok(select(None)?.map(|(crop, _)| crop))
+pub fn select_region() -> Result<Option<(Crop, RECT)>, String> {
+    Ok(select(None)?.map(|(crop, _, rect)| (crop, rect)))
 }
 
 pub fn select_with_toolbar(
     options: &ToolbarOptions,
-) -> Result<Option<(Crop, CaptureAction)>, String> {
+) -> Result<Option<(Crop, CaptureAction, RECT)>, String> {
     select(Some(*options))
 }
 
-fn select(options: Option<ToolbarOptions>) -> Result<Option<(Crop, CaptureAction)>, String> {
+fn select(options: Option<ToolbarOptions>) -> Result<Option<(Crop, CaptureAction, RECT)>, String> {
     let tiles = freeze()?;
     let desktop = tiles
         .iter()
@@ -660,8 +660,8 @@ fn select(options: Option<ToolbarOptions>) -> Result<Option<(Crop, CaptureAction
         .chosen
         .zip(state.action)
         .map(|(area, action)| {
-            crop_tiles(&state.tiles, area.translated(desktop.0, desktop.1))
-                .map(|crop| (crop, action))
+            let screen = area.translated(desktop.0, desktop.1);
+            crop_tiles(&state.tiles, screen).map(|crop| (crop, action, screen.rect()))
         })
         .transpose()
 }
@@ -880,7 +880,11 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(5));
             }
         });
-        let crop = select_region().unwrap().unwrap();
+        let (crop, anchor) = select_region().unwrap().unwrap();
+        assert_eq!(
+            (anchor.right - anchor.left, anchor.bottom - anchor.top),
+            (64, 32)
+        );
         let elapsed = input
             .join()
             .unwrap()

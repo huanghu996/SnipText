@@ -2,7 +2,6 @@ use crate::capture::Crop;
 use base64::{engine::general_purpose::STANDARD, write::EncoderWriter};
 use serde_json::Value;
 use std::{
-    env,
     io::{BufRead, BufReader, BufWriter, Write},
     mem::{size_of, zeroed},
     os::windows::{io::AsRawHandle, process::CommandExt},
@@ -575,7 +574,8 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = env::temp_dir().join(format!("sniptext-ocr-preflight-{}-{nonce}", process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("sniptext-ocr-preflight-{}-{nonce}", process::id()));
         fs::create_dir(&dir).unwrap();
         let model_dir = dir.join("models");
         fs::create_dir(&model_dir).unwrap();
@@ -659,6 +659,59 @@ mod tests {
             width: frame.width,
             height: frame.height,
             rgba,
+        }
+    }
+
+    fn character_edits(expected: &str, actual: &str) -> usize {
+        let actual: Vec<char> = actual.chars().collect();
+        let mut previous: Vec<usize> = (0..=actual.len()).collect();
+        for (i, a) in expected.chars().enumerate() {
+            let mut current = vec![i + 1];
+            for (j, b) in actual.iter().enumerate() {
+                let replace = previous[j] + usize::from(a != *b);
+                current.push(replace.min(previous[j + 1] + 1).min(current[j] + 1));
+            }
+            previous = current;
+        }
+        previous[actual.len()]
+    }
+
+    #[test]
+    #[ignore = "Requires the published engine in dist/ocr; run scripts/prepare-ocr.ps1 first"]
+    fn bilingual_model_reads_mixed_english_and_chinese_screenshots() {
+        let cases: [(&str, &[u8], &str, usize, usize); 3] = [
+            (
+                "mixed",
+                include_bytes!("../tests/ocr_bilingual_mixed.png"),
+                "项目名称 SnipText 版本 0.1.3\nStatus: Ready，中文识别已开启\n翻译 API 返回 200 OK\n按 Ctrl+C 复制 OCR 结果",
+                11, 0,
+            ),
+            (
+                "English",
+                include_bytes!("../tests/ocr_bilingual_english.png"),
+                "Screen capture and translation\nCopy the selected text with Ctrl+C\nVersion 2.4.1 is ready to install.",
+                1, 1,
+            ),
+            (
+                "Chinese",
+                include_bytes!("../tests/ocr_bilingual_chinese.png"),
+                "截图后可以直接提取文字\n请先选择需要识别的区域\n无需联网也能复制结果",
+                0, 0,
+            ),
+        ];
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("dist/ocr");
+        let content = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        for (name, png, expected, max_raw, max_content) in cases {
+            let actual = recognize_in(&directory, &load_png(png), "zh-Hans", TIMEOUT).unwrap();
+            let raw_errors = character_edits(expected, &actual);
+            let content_errors = character_edits(&content(expected), &content(&actual));
+            println!("{name}: {raw_errors}/{} raw character edits, {content_errors}/{} excluding whitespace",
+                expected.chars().count(), content(expected).chars().count());
+            assert_eq!(actual.lines().count(), expected.lines().count(), "{name}");
+            assert!(
+                raw_errors <= max_raw && content_errors <= max_content,
+                "{name}: {actual}"
+            );
         }
     }
 

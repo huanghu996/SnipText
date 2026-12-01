@@ -6,6 +6,7 @@ mod config;
 mod ocr;
 mod ocr_download;
 mod ocr_health;
+mod ocr_popup;
 mod save_image;
 mod startup;
 mod translate;
