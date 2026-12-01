@@ -11,7 +11,9 @@ use windows_sys::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT,
 };
 use windows_sys::Win32::System::Ole::{CF_DIB, CF_UNICODETEXT};
-use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::HiDpi::{
+    GetDpiForMonitor, GetDpiForWindow, GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_ESCAPE, VK_RETURN,
 };
@@ -78,6 +80,106 @@ fn selection(start: Pixel, end: Pixel) -> Option<Area> {
             start.1.max(end.1) + 1,
         )
     })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gesture {
+    Idle,
+    FirstPress {
+        origin: Pixel,
+        tolerance: Pixel,
+    },
+    Dragging {
+        origin: Pixel,
+    },
+    Following {
+        origin: Pixel,
+    },
+    EndPress {
+        origin: Pixel,
+        end: Pixel,
+        tolerance: Pixel,
+    },
+}
+
+impl Gesture {
+    fn press(self, point: Pixel, tolerance: Pixel) -> Self {
+        match self {
+            Self::Idle => Self::FirstPress {
+                origin: point,
+                tolerance,
+            },
+            Self::Following { origin } => Self::EndPress {
+                origin,
+                end: point,
+                tolerance,
+            },
+            pressing => pressing,
+        }
+    }
+
+    fn moved(self, point: Pixel) -> Self {
+        let outside = |from: Pixel, tolerance: Pixel| {
+            from.0.abs_diff(point.0) >= tolerance.0 as u32
+                || from.1.abs_diff(point.1) >= tolerance.1 as u32
+        };
+        match self {
+            Self::FirstPress { origin, tolerance } if outside(origin, tolerance) => {
+                Self::Dragging { origin }
+            }
+            Self::EndPress {
+                origin,
+                end,
+                tolerance,
+            } if outside(end, tolerance) => Self::Dragging { origin },
+            other => other,
+        }
+    }
+
+    fn preview(self, point: Pixel) -> Option<Area> {
+        match self {
+            Self::Dragging { origin } | Self::Following { origin } => selection(origin, point),
+            Self::EndPress { origin, end, .. } => selection(origin, end),
+            _ => None,
+        }
+    }
+
+    fn button_held(self) -> bool {
+        matches!(
+            self,
+            Self::FirstPress { .. } | Self::Dragging { .. } | Self::EndPress { .. }
+        )
+    }
+
+    // Test the final mouse-up too: rapid drags can coalesce every move message.
+    fn release(self, point: Pixel) -> (Self, Option<Area>) {
+        let gesture = self.moved(point);
+        match gesture {
+            Self::FirstPress { origin, .. } => (Self::Following { origin }, None),
+            Self::EndPress { origin, .. } | Self::Dragging { origin } => {
+                match gesture.preview(point) {
+                    Some(area) => (Self::Idle, Some(area)),
+                    None => (Self::Following { origin }, None),
+                }
+            }
+            other => (other, None),
+        }
+    }
+}
+
+fn drag_tolerance(hwnd: HWND, at: Pixel) -> Pixel {
+    unsafe {
+        let monitor = MonitorFromPoint(POINT { x: at.0, y: at.1 }, MONITOR_DEFAULTTONEAREST);
+        let (mut dx, mut dy) = (0, 0);
+        if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) < 0 {
+            dx = GetDpiForWindow(hwnd).max(96);
+            dy = dx;
+        }
+        Pixel(
+            GetSystemMetricsForDpi(SM_CXDRAG, dx).max(1),
+            GetSystemMetricsForDpi(SM_CYDRAG, dy).max(1),
+        )
+    }
 }
 
 struct Tile {
@@ -180,7 +282,7 @@ fn crop_tiles(tiles: &[Tile], area: Area) -> Result<Crop, String> {
 struct Overlay {
     tiles: Vec<Tile>,
     desktop: Area,
-    start: Option<Pixel>,
+    gesture: Gesture,
     current: Pixel,
     chosen: Option<Area>,
     options: Option<ToolbarOptions>,
@@ -213,9 +315,7 @@ impl Overlay {
     }
 
     fn outline(&self) -> Option<Area> {
-        self.start
-            .and_then(|p| selection(p, self.current))
-            .or(self.chosen)
+        self.gesture.preview(self.current).or(self.chosen)
     }
 }
 
@@ -322,38 +422,45 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                 paint(hwnd, &*state);
                 0
             }
-            WM_LBUTTONDOWN => {
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 let old = (*state).outline();
                 drop((*state).toolbar.take());
                 (*state).chosen = None;
                 let point = (*state).point(hwnd, lp);
-                (*state).start = Some(point);
+                let global = Pixel((*state).desktop.0 + point.0, (*state).desktop.1 + point.1);
+                (*state).gesture = (*state).gesture.press(point, drag_tolerance(hwnd, global));
                 (*state).current = point;
                 refresh_selection(hwnd, state, old);
                 SetCapture(hwnd);
                 0
             }
-            WM_MOUSEMOVE if (*state).start.is_some() => {
+            WM_MOUSEMOVE if (*state).gesture != Gesture::Idle => {
                 let point = (*state).point(hwnd, lp);
                 if point != (*state).current {
                     let old = (*state).outline();
+                    (*state).gesture = (*state).gesture.moved(point);
                     (*state).current = point;
                     refresh_selection(hwnd, state, old);
                 }
                 0
             }
-            WM_LBUTTONUP if (*state).start.is_some() => {
+            WM_LBUTTONUP if (*state).gesture.button_held() => {
                 let old = (*state).outline();
-                (*state).current = (*state).point(hwnd, lp);
-                (*state).chosen = (*state).outline();
-                (*state).start = None;
+                let point = (*state).point(hwnd, lp);
+                let (next, selected) = (*state).gesture.release(point);
+                (*state).gesture = next;
+                (*state).current = match next {
+                    Gesture::Following { origin } => origin,
+                    _ => point,
+                };
+                (*state).chosen = selected;
                 refresh_selection(hwnd, state, old);
                 if GetCapture() == hwnd {
                     ReleaseCapture();
                 }
                 match ((*state).options, (*state).chosen) {
-                    (None, selected) => {
-                        (*state).action = selected.map(|_| CaptureAction::Copy);
+                    (None, Some(_)) => {
+                        (*state).action = Some(CaptureAction::Copy);
                         (*state).done = true;
                     }
                     (Some(options), Some(_)) if !(*state).done => {
@@ -405,7 +512,11 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                 (*state).done = true;
                 0
             }
-            WM_CAPTURECHANGED if (*state).start.is_some() => {
+            WM_CAPTURECHANGED if (*state).gesture.button_held() => {
+                (*state).done = true;
+                0
+            }
+            WM_KILLFOCUS if (*state).gesture != Gesture::Idle => {
                 (*state).done = true;
                 0
             }
@@ -448,7 +559,7 @@ fn select(options: Option<ToolbarOptions>) -> Result<Option<(Crop, CaptureAction
     let mut state = Box::new(Overlay {
         tiles,
         desktop,
-        start: None,
+        gesture: Gesture::Idle,
         current: Pixel(0, 0),
         chosen: None,
         options,
@@ -473,7 +584,7 @@ fn select(options: Option<ToolbarOptions>) -> Result<Option<(Crop, CaptureAction
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             class.lpszClassName,
-            w!("拖动选择截图区域，Esc 取消"),
+            w!("点击起点和终点，或按住拖动框选。Esc 取消"),
             WS_POPUP,
             desktop.0,
             desktop.1,
@@ -667,6 +778,52 @@ pub fn copy_text(text: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_click_tolerates_jitter_and_second_click_keeps_the_endpoint() {
+        let origin = Pixel(100, 80);
+        let tolerance = Pixel(6, 6);
+        let first = Gesture::Idle.press(origin, tolerance);
+        assert_eq!(first.moved(Pixel(103, 78)).preview(Pixel(103, 78)), None);
+        let (following, selected) = first.release(Pixel(103, 78));
+        assert_eq!(selected, None);
+        assert!(!following.button_held());
+        assert_eq!(
+            following.preview(Pixel(110, 70)),
+            Some(Area(100, 70, 111, 81))
+        );
+        let end = following.press(Pixel(110, 70), tolerance);
+        assert_eq!(
+            end.release(Pixel(112, 73)),
+            (Gesture::Idle, Some(Area(100, 70, 111, 81)))
+        );
+    }
+
+    #[test]
+    fn drag_accepts_a_coalesced_mouseup_and_remembers_crossing_the_threshold() {
+        let first = Gesture::Idle.press(Pixel(10, 10), Pixel(6, 6));
+        assert_eq!(
+            first.release(Pixel(42, 12)),
+            (Gesture::Idle, Some(Area(10, 10, 43, 13)))
+        );
+        let dragged = first.moved(Pixel(16, 10));
+        assert_eq!(
+            dragged.release(Pixel(11, 10)),
+            (Gesture::Idle, Some(Area(10, 10, 12, 11)))
+        );
+    }
+
+    #[test]
+    fn same_pixel_double_click_waits_and_adjacent_pixels_can_form_a_thin_crop() {
+        let p = Pixel(50, 50);
+        let tolerance = Pixel(8, 8);
+        let (following, _) = Gesture::Idle.press(p, tolerance).release(p);
+        assert_eq!(following.press(p, tolerance).release(p), (following, None));
+        let tiny = following
+            .press(Pixel(50, 49), tolerance)
+            .release(Pixel(50, 49));
+        assert_eq!(tiny, (Gesture::Idle, Some(Area(50, 49, 51, 51))));
+    }
 
     #[test]
     #[ignore = "shows the actual selection overlay briefly on an interactive Windows desktop"]
