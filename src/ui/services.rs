@@ -318,7 +318,9 @@ mod tests {
                 model: "test".into(),
             });
             let mut editor = ServiceEditor::new(&form, &services);
-            for draft in &mut editor.drafts { draft.key = Some("existing-test-value".into()); }
+            for draft in &mut editor.drafts {
+                draft.key = Some("existing-test-value".into());
+            }
             editor.read_selection(&form.surface).unwrap();
             assert_eq!(get_text(editor.key), "existing-test-value");
             assert!(editor.values(&form.surface).1.is_empty());
@@ -334,10 +336,16 @@ mod tests {
             SendMessageW(editor.list, LB_SETCURSEL, 0, 0);
             editor.read_selection(&form.surface).unwrap();
             assert_eq!(get_text(editor.key), "typing-after-endpoint");
-            assert_eq!(editor.values(&form.surface).1, [("one".into(), "typing-after-endpoint".into())]);
+            assert_eq!(
+                editor.values(&form.surface).1,
+                [("one".into(), "typing-after-endpoint".into())]
+            );
 
             set_text(editor.key, "");
-            assert_eq!(editor.values(&form.surface).1, [("one".into(), String::new())]);
+            assert_eq!(
+                editor.values(&form.surface).1,
+                [("one".into(), String::new())]
+            );
         }
     }
 }
