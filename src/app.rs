@@ -156,6 +156,7 @@ impl App {
     }
     fn settings(&mut self) {
         if let Some(s) = &self.settings {
+            self.refresh_startup_status();
             ui::show(s.form.hwnd);
             return;
         }
@@ -173,7 +174,7 @@ impl App {
             return Ok(());
         };
         let (cfg, keys) = form.values(&self.cfg);
-        use ui::SettingsPage::{Capture, Ocr, Translation, Updates};
+        use ui::SettingsPage::{About, Capture, Ocr, Startup, Translation};
         let hotkey_pages = [Capture, Ocr, Translation];
         let parsed = config::chords(&cfg).map_err(|(index, reason)| {
             form.select_page(hotkey_pages[index]);
@@ -188,7 +189,7 @@ impl App {
             error
         })?;
         update::repo_name(&cfg.update_repo).map_err(|error| {
-            form.select_page(Updates);
+            form.select_page(About);
             error
         })?;
         let startup_changed = self.cfg.autostart != cfg.autostart;
@@ -210,16 +211,20 @@ impl App {
                     }
                 }
             }
-            if startup_changed {
-                startup::configure(cfg.autostart).map_err(|e| {
-                    form.select_page(Updates);
+            let startup_change = if startup_changed {
+                Some(startup::repair(cfg.autostart).map_err(|e| {
+                    form.select_page(Startup);
                     e
-                })?;
-            }
+                })?)
+            } else {
+                None
+            };
             let saved =
                 config::save_with_service_keys(&cfg, &self.cfg, &keys.into_iter().collect());
-            if saved.is_err() && startup_changed {
-                startup::configure(self.cfg.autostart)?;
+            if saved.is_err() {
+                if let Some(change) = startup_change {
+                    change.rollback()?;
+                }
             }
             saved
         })();
@@ -417,6 +422,7 @@ impl App {
             }
             ui::SAVE => {
                 if let Err(e) = self.apply_settings() {
+                    self.refresh_startup_status();
                     if let Some(s) = &self.settings {
                         ui::set_text(s.feedback, &e);
                     }
@@ -438,7 +444,9 @@ impl App {
                 if let Some(s) = &mut self.settings {
                     s.navigation_changed();
                 }
+                self.refresh_startup_status();
             }
+            ui::REPAIR_STARTUP => self.repair_startup(),
             ui::SERVICE_LIST..=ui::MOVE_SERVICE_DOWN => {
                 if let Some(s) = &mut self.settings {
                     if let Err(error) = s.service_command(id) {
@@ -503,10 +511,35 @@ impl App {
             s.set_update_status(text, self.checking);
         }
     }
+    fn refresh_startup_status(&self) {
+        if let Some(form) = self.settings.as_ref().filter(|s| s.on_startup_page()) {
+            match startup::status() {
+                Ok(state) => form.set_startup_status(
+                    state.message(self.cfg.autostart),
+                    state.repair_available(self.cfg.autostart),
+                ),
+                Err(error) => form.set_startup_status(&error, false),
+            }
+        }
+    }
+    fn repair_startup(&self) {
+        let Some(form) = self.settings.as_ref().filter(|s| s.on_startup_page()) else {
+            return;
+        };
+        if form.startup_enabled() != self.cfg.autostart {
+            ui::set_text(form.feedback, "请先保存开机启动设置，再修复启动项。");
+            return;
+        }
+        match startup::repair(self.cfg.autostart) {
+            Ok(_) => ui::set_text(form.feedback, "启动项已按当前设置修复。"),
+            Err(error) => ui::set_text(form.feedback, &error),
+        }
+        self.refresh_startup_status();
+    }
     fn show_updates(&mut self) {
         self.settings();
         if let Some(s) = &mut self.settings {
-            s.select_page(ui::SettingsPage::Updates);
+            s.select_page(ui::SettingsPage::About);
         }
     }
     fn check_updates(&mut self, manual: bool) {
@@ -705,9 +738,9 @@ pub fn run() -> Result<(), String> {
         let (tx, rx) = mpsc::channel();
         let _ = EVENTS.set((tx, GetCurrentThreadId()));
         let _ = EXPLORER.set(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()));
-        let (cfg, warning) = match config::load() {
-            Ok(c) => (c, String::new()),
-            Err(e) => (Config::default(), e),
+        let (cfg, first_launch, warning) = match config::load() {
+            Ok((cfg, fresh)) => (cfg, fresh, String::new()),
+            Err(e) => (Config::default(), false, e),
         };
         let mut app = App {
             hwnd,
@@ -748,8 +781,8 @@ pub fn run() -> Result<(), String> {
             }
         }
         app.warning = warnings.join(" ");
-        if app.cfg.autostart {
-            if let Err(e) = startup::configure(true) {
+        if first_launch && app.cfg.autostart {
+            if let Err(e) = startup::initialize_new_profile() {
                 app.warning.push_str(&e);
             }
         }

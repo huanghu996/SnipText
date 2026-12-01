@@ -30,6 +30,7 @@ pub const IMPORT_CONFIG: usize = 521;
 pub const OPEN_AUTHOR: usize = 522;
 pub const OPEN_PROJECT: usize = 523;
 pub const OPEN_LICENSES: usize = 524;
+pub const REPAIR_STARTUP: usize = 525;
 pub const CHECK_UPDATES: usize = 509;
 pub const MENU_SETTINGS: usize = 100;
 pub const MENU_EXIT: usize = 101;
@@ -38,6 +39,7 @@ pub const MENU_REPAIR_OCR: usize = 103;
 pub const MENU_ACTION: usize = 110;
 pub const MENU_LANG: usize = 120;
 pub const CLASS: &str = "SnipText.NativeWindow.1";
+const SETTINGS_FOOTER_TOP: i32 = 500;
 
 pub fn error(message: &str) {
     unsafe {
@@ -198,7 +200,7 @@ pub unsafe fn menu(hwnd: HWND, cfg: &Config, checking_ocr: bool) -> usize {
     };
     AppendMenuW(menu, flags, MENU_REPAIR_OCR, wide(label).as_ptr());
     AppendMenuW(menu, MF_STRING, MENU_SETTINGS, wide("设置…").as_ptr());
-    AppendMenuW(menu, MF_STRING, MENU_UPDATES, wide("启动与更新…").as_ptr());
+    AppendMenuW(menu, MF_STRING, MENU_UPDATES, wide("关于与更新…").as_ptr());
     AppendMenuW(menu, MF_STRING, MENU_EXIT, wide("退出").as_ptr());
     let mut pt: POINT = mem::zeroed();
     GetCursorPos(&mut pt);
@@ -399,7 +401,7 @@ pub enum SettingsPage {
     Capture,
     Ocr,
     Translation,
-    Updates,
+    Startup,
     Migration,
     About,
 }
@@ -409,7 +411,7 @@ impl SettingsPage {
         Self::Capture,
         Self::Ocr,
         Self::Translation,
-        Self::Updates,
+        Self::Startup,
         Self::Migration,
         Self::About,
     ];
@@ -419,7 +421,7 @@ impl SettingsPage {
             Self::Capture => "截图",
             Self::Ocr => "文字识别",
             Self::Translation => "翻译",
-            Self::Updates => "启动与更新",
+            Self::Startup => "启动",
             Self::Migration => "配置迁移",
             Self::About => "关于我们",
         }
@@ -444,6 +446,8 @@ pub struct Settings {
     repair: HWND,
     repo: HWND,
     startup: HWND,
+    startup_status: HWND,
+    repair_startup: HWND,
     auto: HWND,
     update_status: HWND,
     check: HWND,
@@ -451,6 +455,19 @@ pub struct Settings {
     pub feedback: HWND,
 }
 impl Settings {
+    pub fn on_startup_page(&self) -> bool {
+        self.page == Some(SettingsPage::Startup)
+    }
+
+    pub fn startup_enabled(&self) -> bool {
+        unsafe { SendMessageW(self.startup, BM_GETCHECK, 0, 0) != 0 }
+    }
+
+    pub fn set_startup_status(&self, message: &str, repair_available: bool) {
+        set_text(self.startup_status, message);
+        enable(self.repair_startup, repair_available);
+    }
+
     pub fn migration_password(&self) -> String {
         get_text(self.migration_password)
     }
@@ -638,7 +655,7 @@ impl Settings {
         self.services.command(id, &self.form.surface)
     }
     pub unsafe fn new(cfg: &Config, feedback: &str) -> Result<Self, String> {
-        let form = Form::new("截图翻译助手 · 设置", 700, 486)?;
+        let form = Form::new("截图翻译助手 · 设置", 700, SETTINGS_FOOTER_TOP + 58)?;
         form.title("设置", [26, 26, 140, 43], TextRole::Sidebar);
         let navigation = form.control(
             "LISTBOX",
@@ -660,7 +677,7 @@ impl Settings {
                 wide(page.title()).as_ptr() as isize,
             );
         }
-        let heading = form.title("", [208, 23, 460, 45], TextRole::Heading);
+        let heading = form.title("", [208, 23, 185, 45], TextRole::Heading);
         let hotkey = |page: SettingsPage, text: &str, index: usize| {
             form.building_page.set(Some(page));
             form.label(text, [208, 88, 175, 24]);
@@ -721,33 +738,24 @@ impl Settings {
         );
         let mode = form.combo(214, &MODES, cfg.offline as usize, [427, 100, 241, 110]);
         let services = ServiceEditor::new(&form, &cfg.online_services, cfg.local_position());
-        form.building_page.set(Some(SettingsPage::Updates));
+        form.building_page.set(Some(SettingsPage::Startup));
         let startup = form.checkbox(
             "登录 Windows 时启动",
             230,
             [208, 82, 460, 28],
             cfg.autostart,
         );
-        let auto = form.checkbox(
-            "启动时和每 24 小时检查更新，空闲时自动安装",
-            231,
-            [208, 123, 460, 28],
-            cfg.auto_update,
+        form.title("Windows 启动项状态", [208, 152, 460, 27], TextRole::Section);
+        let startup_status = form.control(
+            "STATIC",
+            "正在读取启动项…",
+            250,
+            SS_NOPREFIX as u32,
+            [208, 195, 460, 64],
+            0,
         );
-        form.title("软件更新", [208, 181, 290, 27], TextRole::Section);
-        form.label(
-            &format!("当前版本  {}", env!("CARGO_PKG_VERSION")),
-            [504, 184, 164, 24],
-        );
-        form.label("受信任的 GitHub 仓库（所有者/仓库名）", [208, 227, 460, 23]);
-        let repo = form.edit(
-            &cfg.update_repo,
-            232,
-            [208, 256, 460, 30],
-            ES_AUTOHSCROLL as u32,
-        );
-        let check = form.button("立即检查", CHECK_UPDATES, [208, 301, 118, 31]);
-        let update_status = form.label("", [208, 344, 460, 39]);
+        let repair_startup = form.button("修复启动项", REPAIR_STARTUP, [208, 276, 135, 32]);
+        enable(repair_startup, false);
 
         form.building_page.set(Some(SettingsPage::Migration));
         form.title("加密配置备份", [208, 83, 460, 27], TextRole::Section);
@@ -770,31 +778,59 @@ impl Settings {
         );
 
         form.building_page.set(Some(SettingsPage::About));
-        form.title(
-            &format!("SnipText   {}", env!("CARGO_PKG_VERSION")),
-            [208, 80, 268, 27],
-            TextRole::Section,
+        form.label(
+            &format!(
+                "SnipText {}    ·    作者 huanghu996",
+                env!("CARGO_PKG_VERSION")
+            ),
+            [406, 35, 262, 26],
         );
-        form.label("作者  huanghu996", [476, 83, 192, 23]);
-        form.button("作者 GitHub 主页", OPEN_AUTHOR, [208, 119, 158, 31]);
-        form.button("SnipText 项目仓库", OPEN_PROJECT, [378, 119, 174, 31]);
-        form.title("开源组件", [208, 180, 460, 26], TextRole::Section);
+        form.button("作者 GitHub 主页", OPEN_AUTHOR, [208, 76, 158, 30]);
+        form.button("SnipText 项目仓库", OPEN_PROJECT, [378, 76, 174, 30]);
+        form.title("软件更新", [208, 122, 460, 26], TextRole::Section);
+        let auto = form.checkbox(
+            "启动时和每 24 小时检查更新，空闲时自动安装",
+            231,
+            [208, 150, 460, 26],
+            cfg.auto_update,
+        );
+        form.label("GitHub 更新仓库", [208, 189, 132, 23]);
+        let repo = form.edit(
+            &cfg.update_repo,
+            232,
+            [346, 182, 322, 29],
+            ES_AUTOHSCROLL as u32,
+        );
+        let check = form.button("立即检查", CHECK_UPDATES, [208, 224, 118, 30]);
+        let update_status = form.control(
+            "STATIC",
+            "",
+            251,
+            SS_NOPREFIX as u32,
+            [339, 218, 329, 53],
+            0,
+        );
+        form.title("开源组件", [208, 280, 218, 26], TextRole::Section);
+        form.button("第三方许可", OPEN_LICENSES, [542, 274, 126, 30]);
         form.edit(concat!(
-            "截图与界面　XCap 采集屏幕，windows-rs 调用 Windows 系统接口。\r\n",
+            "截图与界面　XCap 采集屏幕，windows-rs 调用系统接口。\r\n",
             "文字识别　RapidOCR-json 运行 PaddleOCR 模型，ONNX Runtime 推理，OpenCV 处理图像。\r\n",
             "本地翻译　Argos 分发 OPUS-MT 英中模型，CTranslate2 推理，SentencePiece 分词，pySBD 分句。\r\n",
             "配置备份　ring 加密并验证配置备份。"),
-            249, [208, 214, 460, 108], (ES_READONLY | ES_MULTILINE | ES_AUTOVSCROLL) as u32 | WS_VSCROLL);
-        form.button("第三方许可", OPEN_LICENSES, [208, 341, 123, 31]);
+            249, [208, 311, 460, 110], (ES_READONLY | ES_MULTILINE | ES_AUTOVSCROLL) as u32 | WS_VSCROLL);
         form.label(
             "索引见 THIRD-PARTY-NOTICES.txt。组件许可位于 ocr/licenses 和 offline/licenses。",
-            [344, 332, 324, 48],
+            [208, 426, 460, 33],
         );
 
         form.building_page.set(None);
-        let feedback = form.label(feedback, [208, 386, 460, 38]);
-        form.button("取消", IDCANCEL as usize, [451, 439, 91, 32]);
-        form.button("保存设置", SAVE, [553, 439, 115, 32]);
+        let feedback = form.label(feedback, [208, SETTINGS_FOOTER_TOP - 40, 460, 39]);
+        form.button(
+            "取消",
+            IDCANCEL as usize,
+            [451, SETTINGS_FOOTER_TOP + 13, 91, 32],
+        );
+        form.button("保存设置", SAVE, [553, SETTINGS_FOOTER_TOP + 13, 115, 32]);
         let mut settings = Self {
             form,
             page: None,
@@ -813,6 +849,8 @@ impl Settings {
             repair,
             repo,
             startup,
+            startup_status,
+            repair_startup,
             auto,
             update_status,
             check,

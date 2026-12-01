@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
-use std::{fs, path::PathBuf, ptr};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    ptr,
+};
 use windows_sys::Win32::{
     Foundation::{GetLastError, ERROR_NOT_FOUND},
     Security::Credentials::*,
@@ -149,10 +153,26 @@ fn location() -> Result<PathBuf, String> {
         .ok_or_else(|| "无法找到当前用户的本地配置目录。".into())
 }
 
-pub fn load() -> Result<Config, String> {
-    match fs::read(location()?) {
-        Ok(bytes) => decode(&bytes).map_err(|e| format!("读取设置失败：{e}")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+pub fn load() -> Result<(Config, bool), String> {
+    load_from(&location()?)
+}
+
+fn load_from(path: &Path) -> Result<(Config, bool), String> {
+    match fs::read(path) {
+        Ok(bytes) => decode(&bytes)
+            .map(|cfg| (cfg, false))
+            .map_err(|e| format!("读取设置失败：{e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Older installations can have component data but no saved preferences.
+            let first_launch = !path
+                .parent()
+                .unwrap()
+                .try_exists()
+                .map_err(|e| format!("读取设置目录失败：{e}"))?;
+            let cfg = Config::default();
+            save_to(path, &cfg)?;
+            Ok((cfg, first_launch))
+        }
         Err(e) => Err(format!("读取设置失败：{e}")),
     }
 }
@@ -180,7 +200,10 @@ fn decode(bytes: &[u8]) -> serde_json::Result<Config> {
 }
 
 pub fn save(cfg: &Config) -> Result<(), String> {
-    let path = location()?;
+    save_to(&location()?, cfg)
+}
+
+fn save_to(path: &Path, cfg: &Config) -> Result<(), String> {
     fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("new");
     let bytes = serde_json::to_vec_pretty(cfg).map_err(|e| e.to_string())?;
@@ -258,6 +281,23 @@ fn write_credential(target: &str, secret: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_new_profile_initializes_windows_startup() {
+        let dir = std::env::temp_dir().join(new_service_id());
+        let path = dir.join("settings.json");
+        assert!(load_from(&path).unwrap().1);
+        assert!(!load_from(&path).unwrap().1);
+        // Existing users can have only component data, with no settings file.
+        fs::remove_file(&path).unwrap();
+        assert!(!load_from(&path).unwrap().1);
+        fs::write(&path, "invalid").unwrap();
+        assert!(load_from(&path).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "invalid");
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
     #[test]
     fn defaults_and_conflicts() {
         let mut cfg = Config::default();

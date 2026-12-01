@@ -116,7 +116,7 @@ unsafe extern "system" fn settings_surface_proc(
                 .style
                 .borrow()
                 .paint_background(w as HDC, client, sidebar);
-            let top = 426 * surface.dpi.get() as i32 / 96;
+            let top = super::SETTINGS_FOOTER_TOP * surface.dpi.get() as i32 / 96;
             let rule = RECT {
                 left: sidebar,
                 top,
