@@ -1,32 +1,47 @@
 # SnipText 截图翻译助手
 
-Windows x64 原生托盘工具。按一下快捷键，拖动鼠标框选屏幕，松开即可完成操作。
+**[下载 Windows 64 位安装包](https://github.com/huanghu996/SnipText/releases/latest/download/SnipText-Setup-x64.exe)**
 
-| 默认快捷键 | 操作 |
+遇到图片里选不中的字，按 **Alt + S**，用鼠标框住那段话，回到文档里按 **Ctrl + V** 就能贴出来。想保留原图，或者看看外文说了什么，也各有一个快捷键。
+
+| 我想做什么 | 按什么 | 松开鼠标后会怎样 |
+|---|---|---|
+| 截一张图 | **Alt + A** | 图片已经复制好了，可以直接粘贴到聊天框或文档里。 |
+| 复制图里的字 | **Alt + S** | 复制的是文字，可以粘贴后继续编辑。 |
+| 看中文翻译 | **Alt + Q** | 弹出一个小窗口，上面是原文，下面是简体中文译文。 |
+
+框到一半想取消，按 **Esc** 就行。截图和提取文字装好就能用，第一次翻译时选下面的一种方式。
+
+## 第一次用翻译
+
+**想用在线翻译**，双击任务栏右下角的 SnipText 图标。以 DeepSeek 为例，设置里有三项要填。
+
+| 设置里看到的名字 | 填什么 |
 |---|---|
-| **Alt + A** | 复制选区图片，用 Ctrl + V 粘贴 |
-| **Alt + S** | 在本机识别文字并复制，保留换行 |
-| **Alt + Q** | 显示识别原文和简体中文译文 |
-| **Esc** | 取消框选，保留原剪贴板 |
+| 在线 API 地址 | `https://api.deepseek.com/v1` |
+| 模型名称 | 从 DeepSeek 官方文档复制你要用的模型名。[查看模型名](https://api-docs.deepseek.com/) |
+| API 密钥 | 在自己的 DeepSeek 账户中创建并复制的 API Key。 |
 
-## 安装和设置
+保存后按 **Alt + Q** 框一段外文就能翻译。截图留在电脑上，识别出的文字会发给你选的服务。也可以填写其他兼容服务的地址、模型和密钥，费用按服务商的规则计算。
 
-从 [GitHub Releases](https://github.com/huanghu996/SnipText/releases/latest) 下载 **SnipText-Setup-x64.exe** 并运行。安装包包含截图助手和 OCR 引擎，可使用当前 Windows 账户安装。双击托盘图标打开设置，右键可快速切换识别语言。快捷键冲突时可为单个动作改绑。
+**离线翻译**适合只想把英语翻成中文的人，不用申请密钥。
 
-- **提取文字**。在托盘的「识别语言」中选择英语、简中、繁中、日语、韩语或俄语。只有 OCR 或翻译动作会启动识别进程，识别完成后退出。
-- **在线翻译**。在设置中填写兼容 Chat Completions 的 API 地址、模型名和密钥，例如使用 DeepSeek 服务。在线请求仅包含选区中识别出的文字。API 密钥按服务地址保存在当前用户的 Windows 凭据管理器。服务超时或报错时，原文仍可复制。[DeepSeek 接口说明](https://api-docs.deepseek.com/)
-- **离线英译简中**。从同一发行页下载 **offline-en-zh-x64.zip**，解压到程序安装目录。默认得到 `%LOCALAPPDATA%\Programs\SnipText\offline\worker.py`，下次翻译时选择「离线」。压缩包包含 CPU 运行时、英中模型、分词与分句资源，可以断网首次运行。
-- **启动与更新**。默认在 Windows 登录时启动，程序启动时和持续运行每 24 小时检查一次本仓库的正式版。打开托盘的「启动与更新」可以关闭登录启动或自动更新，也可以立即检查。下载完成后会校验 GitHub 提供的 SHA-256，等截图、翻译任务结束且相关窗口关闭时安装。新版启动失败会尝试回滚。应用设置保存在 `%LOCALAPPDATA%\SnipText\settings.json`。
+1. 下载[离线英译中包](https://github.com/huanghu996/SnipText/releases/latest/download/offline-en-zh-x64.zip)。
+2. 把压缩包里的 **offline** 文件夹放到 **SnipText.exe** 旁边。如果按默认位置安装，可以把 `%LOCALAPPDATA%\Programs\SnipText` 粘贴到文件资源管理器的地址栏，按回车打开。
+3. 按 **Alt + Q** 框一段英文，在翻译窗口顶部选「离线 · 英语译简中」。以后断网也能用。
 
-## 显示与资源占用
+## 常用设置
 
-框选使用显示器的物理像素坐标，支持跨屏选区、负坐标和不同的 Windows 缩放比例。HDR 显示器走 Windows Graphics Capture 的 FP16 路径，按该屏的 SDR 参考白亮度映射到普通应用和 OCR 使用的 sRGB 图片。剪贴板输出为 SDR 位图。受系统保护的窗口可能显示黑色。
+- **换识别语言**。右键点任务栏右下角的 SnipText 图标，选「识别语言」。看日语截图就选日语，看韩语就选韩语。也支持英语、简体中文、繁体中文和俄语。如果图标藏起来了，点时钟旁的小箭头找。
+- **换快捷键**。双击图标打开设置，改掉对应的组合键，点「保存设置」。如果微信或别的软件已经占了某个键，SnipText 会告诉你是哪一个。
+- **开机启动和更新**。默认登录 Windows 就会启动，启动时和之后每 24 小时会去 GitHub 看看有没有新版。有更新时，等当前任务结束、相关窗口关掉后再安装。右键图标选「启动与更新」，可以关闭自动更新，也可以点「立即检查」。
 
-普通截图只取一帧，完成裁剪后释放整屏缓冲。OCR 与离线翻译顺序执行，模型进程在任务完成后退出。8K 原始画面和大选区在处理时仍会占用较多内存。只需要一段文字时，直接框选段落可降低识别开销。
+平时只有托盘小程序在等快捷键。用到文字识别或离线翻译时才加载模型，用完就退出。两块屏幕的缩放比例可以不同，拖动鼠标时也能跨屏。即使开着 HDR，截下来的图也可以直接贴进普通文档和聊天框。
 
-## 从源码构建
+<details>
+<summary>从源码编译，或发布新版本</summary>
 
-在 Windows x64 上使用稳定版 Rust、MSVC Build Tools 和 Windows SDK。下列 PowerShell 命令在项目根目录执行。OCR 与离线包构建脚本可在脚本所示的来源下载并校验依赖。
+在 Windows x64 上安装稳定版 Rust、MSVC Build Tools 和 Windows SDK。制作安装包还需要 Inno Setup 6。在项目根目录打开 PowerShell 后执行以下命令。
 
 ```powershell
 cargo test --locked --release
@@ -37,10 +52,10 @@ Copy-Item target\release\sniptext.exe dist\SnipText.exe -Force
 .\scripts\build-installer.ps1
 ```
 
-制作安装包需要 Inno Setup 6。用 Python 3 运行 `scripts/prepare-offline.ps1` 可以单独生成离线组件。显示器硬件测试需在已登录的交互桌面执行 `cargo test --release live_fp16_monitor -- --ignored --nocapture`。更新替换与回滚验证可运行 `scripts/test-update-helper.ps1`。
+安装包会生成在 `dist/SnipText-Setup-x64.exe`。如果还要制作离线翻译包，安装 Python 3 后运行 `scripts/prepare-offline.ps1`。显示器实机测试用 `cargo test --release live_fp16_monitor -- --ignored --nocapture`，更新与回滚测试用 `scripts/test-update-helper.ps1`。
 
-## 发布更新
+发布前更新 Cargo.toml 中的版本号并提交对应的 Cargo.lock。创建同版本 GitHub 正式发行版，例如 `v0.1.0`。把主程序另存为 `SnipText-windows-x64.exe`，和安装包、离线包一起上传。已安装的程序会下载这个单独的 exe 来更新。
 
-更新 Cargo.toml 中的版本并提交对应的 Cargo.lock，在 GitHub 创建同版本正式标签，例如 `v0.1.0`。将编译好的主程序另存为 **SnipText-windows-x64.exe**，与安装包和可选离线包一起上传到该 Release。自动更新替换主程序；首次安装使用安装包，OCR 与离线组件随各自的发行包分发。
+截图使用 [XCap](https://github.com/nashaofu/xcap) 和 [windows-rs](https://github.com/microsoft/windows-rs)，文字识别使用 [RapidOCR-json](https://github.com/hiroi-sora/RapidOCR-json)，英译中使用 [Argos 模型](https://github.com/argosopentech/argospm-index)。授权说明随各组件一起分发。
 
-项目复用了 [XCap](https://github.com/nashaofu/xcap)、[windows-rs](https://github.com/microsoft/windows-rs)、[RapidOCR-json](https://github.com/hiroi-sora/RapidOCR-json) 及 [Argos 英中模型](https://github.com/argosopentech/argospm-index)。OCR 与离线模型的授权说明随相应组件分发。
+</details>
