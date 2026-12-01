@@ -12,7 +12,8 @@ use windows_sys::Win32::{
 };
 mod services;
 pub use services::{
-    new_service_id, read_service_key, save_with_service_keys, validate_services, OnlineService,
+    new_service_id, read_service_key, requires_http_consent, save_with_service_keys,
+    validate_services, OnlineService,
 };
 
 pub const ACTIONS: [&str; 3] = ["截图", "OCR 并复制", "截图翻译"];

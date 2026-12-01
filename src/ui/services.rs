@@ -15,6 +15,8 @@ const NAME: usize = 246;
 const BASE: usize = 215;
 const MODEL: usize = 216;
 const KEY: usize = 217;
+pub(super) const HTTP_CONSENT: usize = 252;
+const ONLINE_HELP: usize = 253;
 
 struct Draft {
     service: OnlineService,
@@ -36,8 +38,13 @@ fn draft_entries(
     let mut entries: Vec<_> = services
         .iter()
         .cloned()
-        .map(|service| {
+        .map(|mut service| {
             let key = keys.get(&service.id).cloned();
+            if !config::requires_http_consent(&service.base)
+                || !grant_matches(&service.base, service.trusted_http_base.as_deref())
+            {
+                service.trusted_http_base = None;
+            }
             Entry::Online(Draft {
                 service,
                 key_edited: key.is_some(),
@@ -57,6 +64,7 @@ pub(super) struct ServiceEditor {
     key: HWND,
     online_labels: [HWND; 4],
     online_help: HWND,
+    http_consent: HWND,
     local_title: HWND,
     local_help: HWND,
     remove: HWND,
@@ -108,9 +116,19 @@ impl ServiceEditor {
         let (base_label, base) = field("API 地址", BASE, 228, 0);
         let (model_label, model) = field("模型", MODEL, 266, 0);
         let (key_label, key) = field("API 密钥", KEY, 304, ES_PASSWORD as u32);
-        let online_help = form.label(
+        let online_help = form.control(
+            "STATIC",
             "支持 Chat Completions 接口。服务无需密钥时可留空。",
+            ONLINE_HELP,
+            windows_sys::Win32::System::SystemServices::SS_NOPREFIX as u32,
             [369, 343, 299, 40],
+            0,
+        );
+        let http_consent = form.checkbox(
+            "允许向此地址明文发送文字和密钥",
+            HTTP_CONSENT,
+            [369, 340, 299, 36],
+            false,
         );
         let local_title = form.title("本地英译中", [369, 190, 299, 28], TextRole::Section);
         let local_help = form.label(
@@ -126,6 +144,7 @@ impl ServiceEditor {
             key,
             online_labels: [name_label, base_label, model_label, key_label],
             online_help,
+            http_consent,
             local_title,
             local_help,
             remove,
@@ -149,6 +168,7 @@ impl ServiceEditor {
         // Replace the old selection without flushing its controls into the imported draft.
         self.active = None;
         self.entries = draft_entries(services, local_position, keys);
+        surface.http_consent.replace(None);
         surface.loading_service.set(true);
         for field in [self.name, self.base, self.model, self.key] {
             set_text(field, "");
@@ -171,21 +191,26 @@ impl ServiceEditor {
         );
     }
 
-    fn show_details(&self) {
+    fn show_details(&self, surface: &Surface) {
         let online = self.selected_online();
         unsafe {
-            for control in self.online_labels.into_iter().chain([
-                self.name,
-                self.base,
-                self.model,
-                self.key,
-                self.online_help,
-            ]) {
+            for control in self
+                .online_labels
+                .into_iter()
+                .chain([self.name, self.base, self.model, self.key])
+            {
                 ShowWindow(control, if online { SW_SHOWNA } else { SW_HIDE });
             }
             for control in [self.local_title, self.local_help] {
                 ShowWindow(control, if online { SW_HIDE } else { SW_SHOWNA });
             }
+            update_http_option(
+                self.http_consent,
+                self.online_help,
+                online,
+                &get_text(self.base),
+                surface,
+            );
         }
     }
 
@@ -214,6 +239,12 @@ impl ServiceEditor {
         if let Some(Entry::Online(draft)) = self.active.and_then(|idx| self.entries.get_mut(idx)) {
             draft.service.name = get_text(self.name).trim().into();
             draft.service.base = get_text(self.base).trim().trim_end_matches('/').into();
+            draft.service.trusted_http_base = (config::requires_http_consent(&draft.service.base)
+                && grant_matches(
+                    &draft.service.base,
+                    surface.http_consent.borrow().as_deref(),
+                ))
+            .then(|| draft.service.base.clone());
             draft.service.model = get_text(self.model).trim().into();
             draft.key = Some(get_text(self.key).trim().into());
             draft.key_edited = surface.key_edited.get();
@@ -240,15 +271,19 @@ impl ServiceEditor {
             set_text(self.model, &draft.service.model);
             set_text(self.key, draft.key.as_deref().unwrap_or_default());
             surface.key_edited.set(draft.key_edited);
+            surface
+                .http_consent
+                .replace(draft.service.trusted_http_base.clone());
         } else {
             for field in [self.name, self.base, self.model, self.key] {
                 set_text(field, "");
             }
             surface.key_edited.set(false);
+            surface.http_consent.replace(None);
         }
         surface.loading_service.set(false);
         self.enable_controls();
-        self.show_details();
+        self.show_details(surface);
         result
     }
 
@@ -261,7 +296,7 @@ impl ServiceEditor {
             self.flush(surface);
             self.show(target, surface)?;
         } else {
-            self.show_details();
+            self.show_details(surface);
         }
         Ok(())
     }
@@ -279,6 +314,7 @@ impl ServiceEditor {
                     name: "新服务".into(),
                     base: String::new(),
                     model: String::new(),
+                    trusted_http_base: None,
                 };
                 let slot = if matches!(self.entries.last(), Some(Entry::Local)) {
                     self.entries.len() - 1
@@ -351,6 +387,36 @@ impl ServiceEditor {
     }
 }
 
+fn grant_matches(base: &str, grant: Option<&str>) -> bool {
+    grant.is_some_and(|address| {
+        address.trim().trim_end_matches('/') == base.trim().trim_end_matches('/')
+    })
+}
+
+unsafe fn update_http_option(check: HWND, help: HWND, online: bool, base: &str, surface: &Surface) {
+    let required = online && config::requires_http_consent(base);
+    let checked = required && grant_matches(base, surface.http_consent.borrow().as_deref());
+    SendMessageW(check, BM_SETCHECK, checked as usize, 0);
+    ShowWindow(check, if required { SW_SHOWNA } else { SW_HIDE });
+    ShowWindow(
+        help,
+        if online && !required {
+            SW_SHOWNA
+        } else {
+            SW_HIDE
+        },
+    );
+}
+
+pub(super) unsafe fn http_consent_clicked(window: HWND, surface: &Surface) {
+    let check = GetDlgItem(window, HTTP_CONSENT as i32);
+    let base = get_text(GetDlgItem(window, BASE as i32));
+    let grant = (SendMessageW(check, BM_GETCHECK, 0, 0) != 0
+        && config::requires_http_consent(&base))
+    .then(|| base.trim().trim_end_matches('/').to_owned());
+    surface.http_consent.replace(grant);
+}
+
 // Process edit notifications synchronously: an endpoint change must invalidate even
 // a just-typed key before another key event, a list switch or a save can run.
 pub(super) unsafe fn edit_changed(window: HWND, field: usize, surface: &Surface) {
@@ -363,6 +429,14 @@ pub(super) unsafe fn edit_changed(window: HWND, field: usize, surface: &Surface)
             set_text(GetDlgItem(window, KEY as i32), "");
             surface.loading_service.set(false);
             surface.key_edited.set(false);
+            let base = GetDlgItem(window, BASE as i32);
+            update_http_option(
+                GetDlgItem(window, HTTP_CONSENT as i32),
+                GetDlgItem(window, ONLINE_HELP as i32),
+                (GetWindowLongW(base, GWL_STYLE) as u32 & WS_VISIBLE) != 0,
+                &get_text(base),
+                surface,
+            );
         }
         KEY => surface.key_edited.set(true),
         NAME => {
@@ -385,6 +459,80 @@ pub(super) unsafe fn edit_changed(window: HWND, field: usize, surface: &Surface)
 mod tests {
     use super::*;
 
+    fn test_form() -> Form {
+        static REGISTER: std::sync::Once = std::sync::Once::new();
+        unsafe {
+            REGISTER.call_once(|| {
+                super::super::register(std::ptr::null_mut(), Some(DefWindowProcW)).unwrap()
+            });
+            Form::new("服务编辑回归", 700, 486).unwrap()
+        }
+    }
+
+    #[test]
+    fn http_consent_is_visible_only_when_needed_and_stays_bound_to_one_service_and_address() {
+        let first = "http://provider.example.test/first";
+        let other = "http://provider.example.test/other";
+        let mut profiles = ["one", "two"].map(|id| OnlineService {
+            id: id.into(),
+            name: id.into(),
+            base: first.into(),
+            model: "sample".into(),
+            trusted_http_base: None,
+        });
+        profiles[0].trusted_http_base = Some(format!("{first}/"));
+        let imported_keys =
+            HashMap::from([("one".into(), String::new()), ("two".into(), String::new())]);
+        let form = test_form();
+        unsafe {
+            let mut editor = ServiceEditor::new(&form, &[], 0);
+            editor.stage_import(&profiles, 2, &imported_keys, &form.surface);
+            editor.read_selection(&form.surface).unwrap();
+            let check = editor.http_consent;
+            let checked = || SendMessageW(check, BM_GETCHECK, 0, 0) != 0;
+            let visible = || GetWindowLongW(check, GWL_STYLE) as u32 & WS_VISIBLE != 0;
+            assert!(visible() && checked());
+            set_text(editor.base, &format!("{first}/"));
+            assert!(checked());
+            set_text(editor.base, other);
+            assert!(!checked());
+            assert!(editor.values(&form.surface).0[0].completions_url().is_err());
+
+            SendMessageW(check, BM_CLICK, 0, 0);
+            assert!(checked());
+            let updated = editor.values(&form.surface).0;
+            assert_eq!(updated[0].trusted_http_base.as_deref(), Some(other));
+            assert!(updated[0].completions_url().is_ok());
+            SendMessageW(editor.list, LB_SETCURSEL, 1, 0);
+            editor.read_selection(&form.surface).unwrap();
+            set_text(editor.base, other);
+            assert!(visible() && !checked());
+            SendMessageW(editor.list, LB_SETCURSEL, 2, 0);
+            editor.read_selection(&form.surface).unwrap();
+            assert!(!visible());
+            SendMessageW(editor.list, LB_SETCURSEL, 0, 0);
+            editor.read_selection(&form.surface).unwrap();
+            assert!(visible() && checked());
+            SendMessageW(check, BM_CLICK, 0, 0);
+            assert!(editor.values(&form.surface).0[0]
+                .trusted_http_base
+                .is_none());
+            for safe in [
+                "https://provider.example.test/other",
+                "http://localhost/sample",
+            ] {
+                set_text(editor.base, safe);
+                assert!(!visible() && !checked());
+            }
+
+            profiles[0].base = other.into();
+            editor.stage_import(&profiles, 0, &imported_keys, &form.surface);
+            assert!(editor.values(&form.surface).0[0]
+                .trusted_http_base
+                .is_none());
+        }
+    }
+
     #[test]
     fn imported_keys_follow_their_services_with_the_local_entry_in_between() {
         let profiles = ["one", "two"].map(|id| OnlineService {
@@ -392,6 +540,7 @@ mod tests {
             name: id.into(),
             base: format!("https://{id}.example.test"),
             model: "test".into(),
+            trusted_http_base: None,
         });
         let keys = HashMap::from([
             ("two".into(), String::new()),
@@ -409,13 +558,13 @@ mod tests {
     #[test]
     fn changing_the_endpoint_invalidates_the_key_before_switch_or_save() {
         unsafe {
-            super::super::register(std::ptr::null_mut(), Some(DefWindowProcW)).unwrap();
-            let form = Form::new("服务编辑回归", 700, 486).unwrap();
+            let form = test_form();
             let services = ["one", "two"].map(|name| OnlineService {
                 id: name.into(),
                 name: name.into(),
                 base: format!("https://{name}.example.test/v1"),
                 model: "test".into(),
+                trusted_http_base: None,
             });
             let mut editor = ServiceEditor::new(&form, &services, services.len());
             for entry in &mut editor.entries {

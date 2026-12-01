@@ -12,6 +12,8 @@ pub struct OnlineService {
     pub name: String,
     pub base: String,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trusted_http_base: Option<String>,
 }
 
 impl OnlineService {
@@ -26,7 +28,30 @@ impl OnlineService {
             name,
             base: base.into(),
             model: model.trim().into(),
+            trusted_http_base: None,
         }
+    }
+
+    pub fn completions_url(&self) -> Result<Url, String> {
+        let (mut url, needs_consent) = parse_base(&self.base)?;
+        if needs_consent
+            && self.trusted_http_base.as_deref().map(normalized_base)
+                != Some(normalized_base(&self.base))
+        {
+            return Err(
+                "请使用 HTTPS，或在此服务设置中明确允许向当前 HTTP 地址明文发送文字和密钥。".into(),
+            );
+        }
+        let path = url.path().trim_end_matches('/');
+        let endpoint = if path.is_empty() {
+            "/v1/chat/completions".into()
+        } else if path.ends_with("/chat/completions") {
+            path.to_owned()
+        } else {
+            format!("{path}/chat/completions")
+        };
+        url.set_path(&endpoint);
+        Ok(url)
     }
 
     fn credential_target(&self) -> String {
@@ -41,6 +66,46 @@ impl OnlineService {
         hash.update(base.as_bytes());
         format!("SnipText/service/{:x}", hash.finalize())
     }
+}
+
+fn normalized_base(base: &str) -> &str {
+    base.trim().trim_end_matches('/')
+}
+
+fn parse_base(base: &str) -> Result<(Url, bool), &'static str> {
+    let invalid = "请填写完整的 HTTP 或 HTTPS API 地址。";
+    // Require an explicit authority. URL parsers otherwise accept ambiguous
+    // forms such as backslashes or a missing slash after the scheme.
+    if base.chars().any(char::is_control) || base.contains('\\') {
+        return Err(invalid);
+    }
+    let raw = base.trim();
+    let (_, rest) = raw.split_once("://").ok_or(invalid)?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let url = Url::parse(raw).map_err(|_| invalid)?;
+    if authority.is_empty() || url.host().is_none() || !matches!(url.scheme(), "https" | "http") {
+        return Err(invalid);
+    }
+    if authority.contains('@')
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err("API 地址不能包含账号、密码、查询参数或片段标记。");
+    }
+    let local = match url.host() {
+        Some(Host::Domain(host)) => host == "localhost",
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
+    let needs_consent = url.scheme() == "http" && !local;
+    Ok((url, needs_consent))
+}
+
+pub fn requires_http_consent(base: &str) -> bool {
+    parse_base(base).is_ok_and(|(_, needs_consent)| needs_consent)
 }
 
 fn legacy_id(base: &str) -> String {
@@ -81,27 +146,9 @@ pub fn validate_services(services: &[OnlineService]) -> Result<(), String> {
         if service.model.trim().is_empty() || service.model.chars().any(char::is_control) {
             return Err(format!("请填写「{}」的模型名称。", service.name));
         }
-        let url = Url::parse(service.base.trim())
-            .map_err(|_| format!("请填写「{}」的完整 API 地址。", service.name))?;
-        let local = match url.host() {
-            Some(Host::Domain(host)) => host == "localhost",
-            Some(Host::Ipv4(ip)) => ip.is_loopback(),
-            Some(Host::Ipv6(ip)) => ip.is_loopback(),
-            None => false,
-        };
-        if url.host().is_none()
-            || !(url.scheme() == "https" || (url.scheme() == "http" && local))
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-            || service.base.chars().any(char::is_control)
-        {
-            return Err(format!(
-                "请为「{}」填写 HTTPS API 地址。本机服务也支持 HTTP。",
-                service.name
-            ));
-        }
+        service
+            .completions_url()
+            .map_err(|reason| format!("「{}」{reason}", service.name))?;
     }
     Ok(())
 }
@@ -197,6 +244,7 @@ mod tests {
             name: format!("服务 {id}"),
             base: base.into(),
             model: "chat".into(),
+            trusted_http_base: None,
         }
     }
 
@@ -388,5 +436,72 @@ mod tests {
         ] {
             assert!(validate_services(&[profile("s", base)]).is_err());
         }
+    }
+
+    #[test]
+    fn cleartext_permission_is_specific_to_one_service_and_its_exact_base() {
+        let base = "http://primary.example.test:8123/tenant/v1";
+        let mut service = profile("first", base);
+        let other = profile("second", base);
+        assert!(requires_http_consent(base));
+        assert!(service.completions_url().is_err());
+        service.trusted_http_base = Some(format!(" {base}/ "));
+        assert!(validate_services(std::slice::from_ref(&service)).is_ok());
+        assert_eq!(
+            service.completions_url().unwrap().as_str(),
+            format!("{base}/chat/completions")
+        );
+        assert!(other.completions_url().is_err());
+        for changed in [
+            "http://secondary.example.test:8123/tenant/v1",
+            "http://primary.example.test:8124/tenant/v1",
+            "http://primary.example.test:8123/tenant/v2",
+            "http://primary.example.test:8123/tenant/v1/chat/completions",
+        ] {
+            service.base = changed.into();
+            assert!(service.completions_url().is_err());
+            assert!(validate_services(std::slice::from_ref(&service)).is_err());
+        }
+        for invalid in [
+            "http://fixture:fixture@primary.example.test/v1",
+            "http://@primary.example.test/v1",
+            "http://primary.example.test/v1?token=fixture",
+            "http://primary.example.test/v1#fragment",
+            "http://primary.example.test/\tv1",
+            "http://primary.example.test\\v1",
+            "ftp://primary.example.test/v1",
+            "http:primary.example.test/v1",
+            "http:////primary.example.test/v1",
+        ] {
+            service.base = invalid.into();
+            service.trusted_http_base = Some(invalid.into());
+            assert!(!requires_http_consent(invalid));
+            assert!(service.completions_url().is_err());
+        }
+        for valid in [
+            "https://primary.example.test/v1",
+            "http://localhost/v1",
+            "http://127.0.0.2/v1",
+            "http://[::1]/v1",
+        ] {
+            assert!(!requires_http_consent(valid));
+            assert!(profile("fixture", valid).completions_url().is_ok());
+        }
+    }
+
+    #[test]
+    fn older_configs_never_grant_new_permissions_implicitly() {
+        let cfg = decode(br#"{"online_services":[{"id":"fixture","name":"fixture","base":"http://primary.example.test/v1","model":"fixture-model"}]}"#).unwrap();
+        let mut service = cfg.online_services[0].clone();
+        assert!(service.trusted_http_base.is_none() && service.completions_url().is_err());
+        assert!(serde_json::to_value(&service)
+            .unwrap()
+            .get("trusted_http_base")
+            .is_none());
+        service.trusted_http_base = Some(service.base.clone());
+        let restored: OnlineService =
+            serde_json::from_slice(&serde_json::to_vec(&service).unwrap()).unwrap();
+        assert_eq!(restored, service);
+        assert!(restored.completions_url().is_ok());
     }
 }

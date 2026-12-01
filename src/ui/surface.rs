@@ -26,6 +26,7 @@ pub(super) struct Surface {
     dpi: Cell<u32>,
     pub loading_service: Cell<bool>,
     pub key_edited: Cell<bool>,
+    pub http_consent: RefCell<Option<String>>,
     pub children: RefCell<Vec<Child>>,
 }
 
@@ -36,6 +37,7 @@ impl Surface {
             dpi: Cell::new(96),
             loading_service: Cell::new(false),
             key_edited: Cell::new(false),
+            http_consent: RefCell::new(None),
             children: RefCell::new(Vec::new()),
         }
     }
@@ -107,6 +109,11 @@ unsafe extern "system" fn settings_surface_proc(
     match message {
         WM_COMMAND if (w >> 16) as u32 == EN_CHANGE => {
             super::services::edit_changed(hwnd, w & 0xffff, surface);
+        }
+        WM_COMMAND
+            if w & 0xffff == super::services::HTTP_CONSENT && (w >> 16) as u32 == BN_CLICKED =>
+        {
+            super::services::http_consent_clicked(hwnd, surface);
         }
         WM_ERASEBKGND => {
             let mut client = mem::zeroed();

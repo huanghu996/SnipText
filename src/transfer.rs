@@ -215,6 +215,7 @@ mod tests {
             name: "工作用途".into(),
             base: "https://custom.example/v1".into(),
             model: "user-model".into(),
+            trusted_http_base: None,
         };
         Config {
             keys: ["Ctrl+1".into(), "Ctrl+2".into(), "Ctrl+3".into()],
@@ -223,6 +224,8 @@ mod tests {
                 service.clone(),
                 OnlineService {
                     id: "anon".into(),
+                    base: "http://second.example.test/v1".into(),
+                    trusted_http_base: Some("http://second.example.test/v1".into()),
                     ..service
                 },
             ],
