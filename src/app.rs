@@ -471,10 +471,19 @@ impl App {
                 return;
             }
         };
-        let notice = match capture::copy_text(&text, Some(expected)) {
-            Ok(capture::ClipboardWrite::Copied) => None,
-            Ok(capture::ClipboardWrite::Changed) => Some("已保留刚复制的内容。识别结果如下。"),
-            Err(_) => Some("剪贴板正忙，文字未复制。"),
+        // Without a result window the clipboard is the only place for the
+        // text, so it is copied even when automatic copying is off.
+        let copy = self.cfg.ocr_auto_copy || self.result_popup.is_none();
+        let notice = if !copy {
+            None
+        } else {
+            match capture::copy_text(&text, Some(expected)) {
+                Ok(capture::ClipboardWrite::Copied) => None,
+                Ok(capture::ClipboardWrite::Changed) => {
+                    Some("已保留刚复制的内容。识别结果如下。")
+                }
+                Err(_) => Some("剪贴板正忙，文字未复制。"),
+            }
         };
         if let Some(popup) = popup {
             // The clipboard warning belongs to the display, not the OCR source.

@@ -36,6 +36,7 @@ pub struct Config {
     pub toolbar_buttons: [bool; 5],
     pub screenshot_directory: Option<PathBuf>,
     pub language: String,
+    pub ocr_auto_copy: bool,
     pub ocr_prewarm: bool,
     pub offline: bool,
     #[serde(deserialize_with = "read_preview_delay")]
@@ -57,6 +58,7 @@ impl Default for Config {
             toolbar_buttons: [true; 5],
             screenshot_directory: None,
             language: "zh-Hans".into(),
+            ocr_auto_copy: true,
             ocr_prewarm: false,
             offline: false,
             local_preview_delay_secs: 3,
@@ -362,12 +364,17 @@ mod tests {
         assert_eq!(cfg.local_preview_delay_secs, 3);
         assert_eq!(cfg.online_concurrency, 1);
         assert!(!cfg.ocr_prewarm);
+        assert!(cfg.ocr_auto_copy);
         let saved: Config = serde_json::from_str(r#"{"language":"en"}"#).unwrap();
         assert_eq!(saved.language, "en");
         assert_eq!(saved.ui_language, "zh-Hans");
         assert_eq!(saved.local_preview_delay_secs, 3);
         assert_eq!(saved.online_concurrency, 1);
         assert!(!saved.ocr_prewarm);
+        assert!(saved.ocr_auto_copy);
+        cfg.ocr_auto_copy = false;
+        assert!(!decode(&serde_json::to_vec(&cfg).unwrap()).unwrap().ocr_auto_copy);
+        cfg.ocr_auto_copy = true;
         cfg.ocr_prewarm = true;
         assert!(decode(&serde_json::to_vec(&cfg).unwrap()).unwrap().ocr_prewarm);
         cfg.ocr_prewarm = false;

@@ -477,6 +477,7 @@ pub struct Settings {
     directory_path: HWND,
     reset_directory: HWND,
     language: HWND,
+    ocr_auto_copy: HWND,
     ocr_prewarm: HWND,
     ui_language: HWND,
     mode: HWND,
@@ -540,6 +541,7 @@ impl Settings {
             .position(|(id, _)| *id == cfg.language)
             .unwrap_or(0);
         set_sel(self.language, language);
+        set_checked(self.ocr_auto_copy, cfg.ocr_auto_copy);
         set_checked(self.ocr_prewarm, cfg.ocr_prewarm);
         set_sel(self.ui_language, preference_index(&cfg.ui_language));
         set_sel(self.mode, cfg.offline as usize);
@@ -809,24 +811,30 @@ impl Settings {
             .position(|(id, _)| *id == cfg.language)
             .unwrap_or(0);
         let language = form.combo(213, &names, i, [385, 138, 283, 220]);
+        let ocr_auto_copy = form.checkbox(
+            "识别后自动复制文字",
+            234,
+            [208, 180, 460, 26],
+            cfg.ocr_auto_copy,
+        );
         let ocr_prewarm = form.checkbox(
             "后台预先加载识别引擎，加快识别",
             233,
-            [208, 180, 460, 26],
+            [208, 212, 460, 26],
             cfg.ocr_prewarm,
         );
         form.label(
             "会常驻一个识别进程，多占用一些内存。",
-            [230, 207, 438, 22],
+            [230, 239, 438, 22],
         );
-        form.title("识别组件", [208, 243, 460, 26], TextRole::Section);
-        let ocr_status = form.label("", [208, 277, 460, 44]);
-        let repair = form.button("检查并修复", MENU_REPAIR_OCR, [208, 324, 145, 31]);
-        form.title("检查记录", [208, 368, 460, 24], TextRole::Section);
+        form.title("识别组件", [208, 273, 460, 26], TextRole::Section);
+        let ocr_status = form.label("", [208, 305, 460, 44]);
+        let repair = form.button("检查并修复", MENU_REPAIR_OCR, [208, 352, 145, 31]);
+        form.title("检查记录", [208, 394, 460, 24], TextRole::Section);
         let ocr_report = form.edit(
             tr("点击“检查并修复”可查看检查进度和结果。"),
             256,
-            [208, 398, 460, 99],
+            [208, 424, 460, 90],
             (ES_READONLY | ES_MULTILINE | ES_AUTOVSCROLL) as u32 | WS_VSCROLL,
         );
 
@@ -1000,6 +1008,7 @@ impl Settings {
             keys: [capture_key, ocr_key, translate_key],
             toolbar_buttons,
             language,
+            ocr_auto_copy,
             ocr_prewarm,
             ui_language,
             mode,
@@ -1036,6 +1045,7 @@ impl Settings {
                 language: LANGUAGES[sel(self.language).min(LANGUAGES.len() - 1)]
                     .0
                     .into(),
+                ocr_auto_copy: checked(self.ocr_auto_copy),
                 ocr_prewarm: checked(self.ocr_prewarm),
                 ui_language: PREFERENCES[sel(self.ui_language).min(PREFERENCES.len() - 1)]
                     .0

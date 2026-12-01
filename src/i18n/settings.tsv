@@ -102,3 +102,4 @@ GitHub 更新仓库	GitHub 更新儲存庫	Update repository	更新先リポジ�
 跟随服务	依服務設定	Service default	サービスの設定に従う
 后台预先加载识别引擎，加快识别	在背景預先載入辨識引擎，加快辨識	Preload the OCR engine in the background for faster recognition	認識エンジンをバックグラウンドで事前に読み込み、認識を高速化
 会常驻一个识别进程，多占用一些内存。	會常駐一個辨識程序，多佔用一些記憶體。	Keeps one OCR process running, which uses some extra memory.	認識プロセスが常駐するため、メモリを少し多く使用します。
+识别后自动复制文字	辨識後自動複製文字	Copy recognized text automatically	認識した文字を自動でコピー
