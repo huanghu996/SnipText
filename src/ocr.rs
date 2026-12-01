@@ -24,6 +24,8 @@ use windows_sys::Win32::{
     },
 };
 
+mod warm;
+
 const TIMEOUT: Duration = Duration::from_secs(60);
 const NO_TEXT: &str = "选区里没有识别到文字。请尝试只框选需要的段落。";
 const TIMEOUT_MESSAGE: &str = "OCR 超时，已结束本次识别。请缩小选区后重试。";
@@ -33,13 +35,13 @@ const INSTALLER_URL: &str =
 
 pub fn recognize(crop: &Crop, lang: &str) -> Result<String, String> {
     let directory = crate::ocr_health::engine(None)?;
-    match run_engine(&directory, crop, lang, TIMEOUT) {
+    match run_engine(&directory, crop, lang, TIMEOUT, true) {
         Ok(text) => Ok(text),
         Err(Failure::Input(error)) => Err(input_message(error)),
         Err(Failure::Component(error)) => {
             crate::ocr_health::log(&error);
             let repaired = crate::ocr_health::engine(Some(&directory))?;
-            match run_engine(&repaired, crop, lang, TIMEOUT) {
+            match run_engine(&repaired, crop, lang, TIMEOUT, true) {
                 Ok(text) => Ok(text),
                 Err(Failure::Input(error)) => Err(input_message(error)),
                 Err(Failure::Component(error)) => {
@@ -49,6 +51,12 @@ pub fn recognize(crop: &Crop, lang: &str) -> Result<String, String> {
             }
         }
     }
+}
+
+/// Keeps an OCR engine with the models for `language` loaded in the
+/// background, or stops it when `None`.
+pub fn prewarm(language: Option<&str>) {
+    warm::configure(language);
 }
 
 pub fn prepare(manual: bool, report: &mut dyn FnMut(&str)) -> Result<(), String> {
@@ -75,6 +83,14 @@ impl From<String> for Failure {
     }
 }
 
+impl From<Failure> for String {
+    fn from(value: Failure) -> Self {
+        match value {
+            Failure::Component(e) | Failure::Input(e) => e,
+        }
+    }
+}
+
 impl From<&str> for Failure {
     fn from(value: &str) -> Self {
         Self::Input(value.into())
@@ -87,9 +103,7 @@ pub(crate) fn recognize_in(
     lang: &str,
     timeout: Duration,
 ) -> Result<String, String> {
-    run_engine(directory, crop, lang, timeout).map_err(|e| match e {
-        Failure::Component(e) | Failure::Input(e) => e,
-    })
+    run_engine(directory, crop, lang, timeout, false).map_err(String::from)
 }
 
 pub(crate) fn probe(directory: &Path) -> Result<(), String> {
@@ -116,6 +130,7 @@ fn run_engine(
     crop: &Crop,
     lang: &str,
     timeout: Duration,
+    reuse: bool,
 ) -> Result<String, Failure> {
     let expected = (crop.width as usize)
         .checked_mul(crop.height as usize)
@@ -123,73 +138,171 @@ fn run_engine(
     if crop.width == 0 || crop.height == 0 || expected != Some(crop.rgba.len()) {
         return Err("截图像素数据无效。".into());
     }
-    let profile = model_profile(lang)?;
-    let engine = check_package(directory, &profile).map_err(Failure::Component)?;
-    let job = Job::new()?;
-    let mut worker = Command::new(&engine)
-        .current_dir(directory)
-        .args([
-            "--ensureAscii=1",
-            "--numThread=2",
-            "--doAngle=0",
-            "--mostAngle=0",
-            "--maxSideLen=2048",
-            "--ensureLogger=0",
-        ])
-        .args(profile.iter().map(|&(key, file)| format!("--{key}={file}")))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map_err(|e| {
-            Failure::Component(format!(
-                "无法启动离线 OCR 引擎 {}。系统错误：{e}",
-                engine.display()
-            ))
-        })?;
-    if let Err(e) = job.assign(&worker) {
-        let _ = worker.kill();
-        let _ = worker.wait();
-        return Err(Failure::Input(e));
-    }
-    let input = worker.stdin.take().expect("piped stdin");
-    let output = worker.stdout.take().expect("piped stdout");
-
     let deadline = Instant::now() + timeout;
-    thread::scope(|scope| {
-        let (tx, rx) = mpsc::channel();
-        scope.spawn(move || {
-            let _ = tx.send(exchange(input, output, crop, deadline));
-        });
-        let result = match rx.recv_timeout(timeout) {
-            Ok(result) => result,
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(TIMEOUT_MESSAGE.into()),
-            Err(mpsc::RecvTimeoutError::Disconnected) => Err("OCR 工作线程意外退出。".into()),
-        };
+    if let Some(mut worker) = reuse.then(|| warm::take(directory, lang, deadline)).flatten() {
+        match worker.read(crop, deadline) {
+            // An idle engine can exit on its own. Don't count that against the
+            // installed components: start a fresh engine below instead.
+            Err(Failure::Component(error)) => {
+                log(&format!("prewarmed OCR engine: {error}"));
+                drop(worker);
+            }
+            result => {
+                warm::finish(worker, reusable(&result));
+                return result;
+            }
+        }
+    }
+    let mut worker = Worker::spawn(directory, lang)?;
+    worker.wait_ready(deadline)?;
+    let result = worker.read(crop, deadline);
+    if reuse {
+        warm::finish(worker, reusable(&result));
+    }
+    result
+}
+
+fn log(detail: &str) {
+    crate::ocr_health::log(detail);
+}
+
+// Only a complete exchange leaves the line protocol in a known state.
+fn reusable(result: &Result<String, Failure>) -> bool {
+    match result {
+        Ok(_) => true,
+        Err(Failure::Input(error)) => error == NO_TEXT,
+        Err(Failure::Component(_)) => false,
+    }
+}
+
+type Input = BufWriter<ChildStdin>;
+type Output = BufReader<ChildStdout>;
+
+// One RapidOCR-json process with its models loaded. It answers one JSON line
+// for each image line, so a finished worker can serve the next capture.
+struct Worker {
+    child: Child,
+    input: Input,
+    output: Output,
+    directory: PathBuf,
+    lang: String,
+    // Dropped after `Drop::drop` has stopped the process.
+    _job: Job,
+}
+
+impl Worker {
+    fn spawn(directory: &Path, lang: &str) -> Result<Self, Failure> {
+        let profile = model_profile(lang)?;
+        let engine = check_package(directory, &profile).map_err(Failure::Component)?;
+        let job = Job::new()?;
+        let mut child = Command::new(&engine)
+            .current_dir(directory)
+            .args([
+                "--ensureAscii=1",
+                "--numThread=2",
+                "--doAngle=0",
+                "--mostAngle=0",
+                "--maxSideLen=2048",
+                "--ensureLogger=0",
+            ])
+            .args(profile.iter().map(|&(key, file)| format!("--{key}={file}")))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| {
+                Failure::Component(format!(
+                    "无法启动离线 OCR 引擎 {}。系统错误：{e}",
+                    engine.display()
+                ))
+            })?;
+        if let Err(e) = job.assign(&child) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Failure::Input(e));
+        }
+        let input = BufWriter::new(child.stdin.take().expect("piped stdin"));
+        let output = BufReader::new(child.stdout.take().expect("piped stdout"));
+        Ok(Self {
+            child,
+            input,
+            output,
+            directory: directory.into(),
+            lang: lang.into(),
+            _job: job,
+        })
+    }
+
+    fn running(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    fn wait_ready(&mut self, deadline: Instant) -> Result<(), Failure> {
+        self.guarded(deadline, |_, output| {
+            let mut line = String::new();
+            loop {
+                read_worker_line(output, &mut line).map_err(Failure::Component)?;
+                if line.trim_end() == "OCR init completed." {
+                    return Ok(());
+                }
+            }
+        })
+    }
+
+    fn read(&mut self, crop: &Crop, deadline: Instant) -> Result<String, Failure> {
+        self.guarded(deadline, |input, output| {
+            exchange(input, output, crop, deadline)
+        })
+    }
+
+    // The engine blocks on pipes, so the exchange runs on its own thread and a
+    // timeout ends the process, which also releases that thread.
+    fn guarded<T: Send>(
+        &mut self,
+        deadline: Instant,
+        task: impl FnOnce(&mut Input, &mut Output) -> Result<T, Failure> + Send,
+    ) -> Result<T, Failure> {
+        let Self {
+            child,
+            input,
+            output,
+            ..
+        } = self;
+        let timeout = deadline.saturating_duration_since(Instant::now());
+        thread::scope(|scope| {
+            let (tx, rx) = mpsc::channel();
+            scope.spawn(move || {
+                let _ = tx.send(task(input, output));
+            });
+            let result = rx.recv_timeout(timeout);
+            if result.is_err() {
+                let _ = child.kill();
+            }
+            match result {
+                Ok(result) => result,
+                Err(mpsc::RecvTimeoutError::Timeout) => Err(TIMEOUT_MESSAGE.into()),
+                Err(mpsc::RecvTimeoutError::Disconnected) => Err("OCR 工作线程意外退出。".into()),
+            }
+        })
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
         // v0.2.0 keeps reading and writing errors on stdin EOF. Always terminate it.
-        drop(job);
-        let _ = worker.kill();
-        let _ = worker.wait();
-        result
-    })
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 fn exchange(
-    input: ChildStdin,
-    output: ChildStdout,
+    input: &mut Input,
+    output: &mut Output,
     crop: &Crop,
     deadline: Instant,
 ) -> Result<String, Failure> {
-    let mut output = BufReader::new(output);
     let mut line = String::new();
-    loop {
-        read_worker_line(&mut output, &mut line).map_err(Failure::Component)?;
-        if line.trim_end() == "OCR init completed." {
-            break;
-        }
-    }
-    let mut input = BufWriter::new(input);
     let mut regions = Vec::new();
     let full = Region {
         left: 0,
@@ -207,15 +320,15 @@ fn exchange(
         if Instant::now() >= deadline {
             return Err(TIMEOUT_MESSAGE.into());
         }
-        send_region(&mut input, crop, region)?;
-        read_worker_line(&mut output, &mut line).map_err(Failure::Component)?;
+        send_region(input, crop, region)?;
+        read_worker_line(output, &mut line).map_err(Failure::Component)?;
         append_blocks(&line, region.left, region.top, &mut blocks)?;
     }
     Ok(join_blocks(blocks)?)
 }
 
 fn send_region(
-    input: &mut BufWriter<ChildStdin>,
+    input: &mut Input,
     crop: &Crop,
     region: Region,
 ) -> Result<(), String> {
@@ -388,7 +501,7 @@ fn whitespace_cut(ink: &[bool], minimum: usize) -> Option<usize> {
         .min_by_key(|at| at.abs_diff(ink.len() / 2))
 }
 
-fn read_worker_line(reader: &mut BufReader<ChildStdout>, line: &mut String) -> Result<(), String> {
+fn read_worker_line(reader: &mut Output, line: &mut String) -> Result<(), String> {
     line.clear();
     if reader
         .read_line(line)
@@ -554,6 +667,9 @@ impl Job {
         Ok(())
     }
 }
+
+// A job handle can be closed from any thread.
+unsafe impl Send for Job {}
 
 impl Drop for Job {
     fn drop(&mut self) {
