@@ -51,8 +51,8 @@ pub fn recognize(crop: &Crop, lang: &str) -> Result<String, String> {
     }
 }
 
-pub fn prepare() -> Result<(), String> {
-    crate::ocr_health::engine(None).map(|_| ())
+pub fn prepare(manual: bool, report: &mut dyn FnMut(&str)) -> Result<(), String> {
+    crate::ocr_health::engine_with_report(None, manual, report).map(|_| ())
 }
 
 fn input_message(error: String) -> String {
@@ -416,16 +416,19 @@ fn check_package(directory: &Path, profile: &[(&str, &str)]) -> Result<PathBuf, 
 }
 
 fn check_resource(path: &Path, kind: &str) -> Result<(), String> {
+    let kind = crate::i18n::tr(kind);
     let issue = match path.metadata() {
         Ok(metadata) if metadata.is_file() && metadata.len() > 0 => return Ok(()),
-        Ok(metadata) if metadata.is_file() => format!("{kind}文件为空"),
-        Ok(_) => format!("缺少 {kind}文件"),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => format!("缺少 {kind}"),
-        Err(err) => format!("无法读取 {kind}（系统错误：{err}）"),
+        Ok(metadata) if metadata.is_file() => crate::i18n::format("{0}文件为空", &[kind]),
+        Ok(_) => crate::i18n::format("缺少 {0}文件", &[kind]),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            crate::i18n::format("缺少 {0}", &[kind])
+        }
+        Err(err) => crate::i18n::format("无法读取 {0}（系统错误：{1}）", &[kind, &err.to_string()]),
     };
-    Err(format!(
-        "{issue}：{}\n请下载并运行完整安装包：\n{INSTALLER_URL}",
-        path.display()
+    Err(crate::i18n::format(
+        "{0}：{1}\n请下载并运行完整安装包：\n{2}",
+        &[&issue, &path.display().to_string(), INSTALLER_URL],
     ))
 }
 

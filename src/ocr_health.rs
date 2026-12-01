@@ -8,7 +8,7 @@ use std::{
     io::{Read, Write},
     os::windows::{ffi::OsStringExt, fs::MetadataExt},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use windows_sys::{
@@ -43,6 +43,14 @@ fn root() -> Option<PathBuf> {
 }
 
 pub(crate) fn engine(skip: Option<&Path>) -> Result<PathBuf, String> {
+    engine_with_report(skip, false, &mut |_| ())
+}
+
+pub(crate) fn engine_with_report(
+    skip: Option<&Path>,
+    full_check: bool,
+    report: &mut dyn FnMut(&str),
+) -> Result<PathBuf, String> {
     let cache = root().ok_or(UNAVAILABLE)?;
     let mut local = Vec::new();
     if let Ok(exe) = env::current_exe() {
@@ -56,7 +64,14 @@ pub(crate) fn engine(skip: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(local_appdata) = env::var_os("LOCALAPPDATA") {
         local.push(PathBuf::from(local_appdata).join("Programs/SnipText/ocr"));
     }
-    check_in(&local, &cache, skip, crate::ocr_download::restore)
+    check_reporting(
+        &local,
+        &cache,
+        skip,
+        crate::ocr_download::restore,
+        full_check,
+        report,
+    )
 }
 
 fn registered_installation() -> Option<PathBuf> {
@@ -143,14 +158,17 @@ pub(crate) fn mark_failed(directory: &Path, why: &str) {
     }
 }
 
-fn required_files() -> Vec<String> {
-    let mut names: BTreeSet<_> = ["RapidOCR-json.exe".to_owned()].into();
-    for lang in ["en", "zh-Hans", "zh-Hant", "ja", "ko", "ru"] {
-        for (_, name) in crate::ocr::model_profile(lang).expect("shipped OCR language") {
-            names.insert(format!("models/{name}"));
+fn required_files() -> &'static [String] {
+    static FILES: OnceLock<Vec<String>> = OnceLock::new();
+    FILES.get_or_init(|| {
+        let mut names: BTreeSet<_> = ["RapidOCR-json.exe".to_owned()].into();
+        for lang in ["en", "zh-Hans", "zh-Hant", "ja", "ko", "ru"] {
+            for (_, name) in crate::ocr::model_profile(lang).expect("shipped OCR language") {
+                names.insert(format!("models/{name}"));
+            }
         }
-    }
-    names.into_iter().collect()
+        names.into_iter().collect()
+    })
 }
 
 fn inspect(dir: &Path, files: &[String]) -> Result<Fingerprint, String> {
@@ -174,7 +192,8 @@ fn inspect(dir: &Path, files: &[String]) -> Result<Fingerprint, String> {
     })
 }
 
-fn validate(dir: &Path, files: &[String]) -> Result<(), String> {
+fn validate(dir: &Path, files: &[String], report: &mut dyn FnMut(&str)) -> Result<(), String> {
+    report("正在校验引擎和语言模型的 SHA-256…");
     let mut hash = Sha256::new();
     let mut buffer = [0u8; 32 * 1024];
     for name in files {
@@ -194,7 +213,10 @@ fn validate(dir: &Path, files: &[String]) -> Result<(), String> {
     if format!("{:x}", hash.finalize()) != PAYLOAD {
         return Err("OCR component digest mismatch".into());
     }
-    crate::ocr::probe(dir)
+    report("文件校验通过，正在用内置样图试读…");
+    crate::ocr::probe(dir)?;
+    report("样图识别成功，引擎可以正常运行。");
+    Ok(())
 }
 
 fn cache_child(cache: &Path, candidate: &Path) -> Option<PathBuf> {
@@ -220,12 +242,25 @@ fn cache_child(cache: &Path, candidate: &Path) -> Option<PathBuf> {
     Some(path)
 }
 
+#[cfg(test)]
 pub(crate) fn check_in(
     local: &[PathBuf],
     cache: &Path,
     skip: Option<&Path>,
     restore: impl FnOnce(&Path) -> Result<PathBuf, String>,
 ) -> Result<PathBuf, String> {
+    check_reporting(local, cache, skip, restore, false, &mut |_| ())
+}
+
+fn check_reporting(
+    local: &[PathBuf],
+    cache: &Path,
+    skip: Option<&Path>,
+    restore: impl FnOnce(&Path) -> Result<PathBuf, String>,
+    full_check: bool,
+    report: &mut dyn FnMut(&str),
+) -> Result<PathBuf, String> {
+    report("正在检查识别引擎、语言模型和字典…");
     let started = Instant::now();
     let mut last_failure = CHECK.lock().unwrap_or_else(|e| e.into_inner());
     if last_failure
@@ -251,13 +286,18 @@ pub(crate) fn check_in(
         candidates.extend(cached.into_iter().rev());
     }
     let mut seen = BTreeSet::new();
+    let mut found_invalid = false;
     for path in candidates {
         if !seen.insert(path.clone()) || !path.is_dir() {
             continue;
         }
-        let fingerprint = match inspect(&path, &files) {
+        let fingerprint = match inspect(&path, files) {
             Ok(fingerprint) => fingerprint,
             Err(error) => {
+                found_invalid = true;
+                if let Some(file) = files.iter().find(|name| error.contains(name.as_str())) {
+                    report(&format!("组件文件缺失或无法读取：{file}"));
+                }
                 // A partial portable copy may precede a healthy installation.
                 // Avoid rewriting its diagnostic on every subsequent shortcut.
                 if state
@@ -275,9 +315,10 @@ pub(crate) fn check_in(
             remember_rejected(&mut state, fingerprint);
             continue;
         }
-        if !state.failed {
+        if !full_check && !state.failed {
             if state.active.as_ref() == Some(&fingerprint) && !state.rejected.contains(&fingerprint)
             {
+                report("组件文件未变更，沿用已通过的校验和样图试读。");
                 *last_failure = None;
                 return Ok(path);
             }
@@ -285,33 +326,49 @@ pub(crate) fn check_in(
                 continue;
             }
         }
-        match validate(&path, &files) {
+        match validate(&path, files, report) {
             Ok(()) => {
-                accept(cache, &mut state, fingerprint);
+                if state.failed
+                    || state.active.as_ref() != Some(&fingerprint)
+                    || !state.rejected.is_empty()
+                {
+                    accept(cache, &mut state, fingerprint);
+                }
+                report(if found_invalid {
+                    "已改用本机通过检查的组件。"
+                } else {
+                    "组件正常，本次无需修复。"
+                });
                 *last_failure = None;
                 return Ok(path);
             }
             Err(error) => {
+                found_invalid = true;
+                report("发现损坏或无法运行的组件，继续查找可用副本。");
                 diagnostic(cache, &format!("{}: {error}", path.display()));
                 remember_rejected(&mut state, fingerprint);
             }
         }
     }
+    report("没有可用的本机组件，正在下载并校验官方修复包…");
     let repair = || -> Result<Fingerprint, String> {
         let restored = restore(cache)?;
+        report("修复包已解压，正在检查新副本。");
         let path = cache_child(cache, &restored).ok_or("unexpected repaired directory")?;
-        let fingerprint = inspect(&path, &files)?;
-        validate(&path, &files)?;
+        let fingerprint = inspect(&path, files)?;
+        validate(&path, files, report)?;
         Ok(fingerprint)
     };
     match repair() {
         Ok(fingerprint) => {
+            report("已恢复引擎、语言模型和字典，并启用了新副本。");
             let path = fingerprint.path.clone();
             accept(cache, &mut state, fingerprint);
             *last_failure = None;
             Ok(path)
         }
         Err(error) => {
+            report("修复未完成。请检查网络和磁盘空间后重试，或运行完整安装包。");
             diagnostic(cache, &format!("OCR repair failed: {error}"));
             state.failed = true;
             write_status(cache, &state);
@@ -355,10 +412,19 @@ mod tests {
     fn offline_failure_keeps_diagnostics_out_of_user_message_and_allows_retry() {
         let cache = temporary("offline");
         let unavailable = |_: &Path| Err("fixture transport: private diagnostic".into());
+        let mut report = Vec::new();
         assert_eq!(
-            check_in(&[], &cache, None, unavailable).unwrap_err(),
+            check_reporting(&[], &cache, None, unavailable, true, &mut |step| report
+                .push(step.to_owned()))
+            .unwrap_err(),
             UNAVAILABLE
         );
+        assert!(report.first().unwrap().contains("正在检查"));
+        assert!(report.iter().any(|step| step.contains("修复包")));
+        assert!(report.last().unwrap().contains("修复未完成"));
+        assert!(!report
+            .iter()
+            .any(|step| step.contains("private diagnostic")));
         assert!(read_status(&cache).failed);
         assert!(fs::read_to_string(cache.join("diagnostic.log"))
             .unwrap()
@@ -387,9 +453,32 @@ mod tests {
         );
         let state_file = cache.join("health.json");
         let modified = state_file.metadata().unwrap().modified().unwrap();
+        let mut report = Vec::new();
         assert_eq!(
-            check_in(&local, &cache, None, no_network).unwrap(),
+            check_reporting(&local, &cache, None, no_network, false, &mut |step| report
+                .push(step.to_owned()))
+            .unwrap(),
             local[0]
+        );
+        assert!(report.last().unwrap().contains("未变更"));
+        report.clear();
+        check_reporting(&local, &cache, None, no_network, true, &mut |step| {
+            report.push(step.to_owned())
+        })
+        .unwrap();
+        let details = report
+            .iter()
+            .skip(1)
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            details,
+            [
+                "正在校验引擎和语言模型的 SHA-256…",
+                "文件校验通过，正在用内置样图试读…",
+                "样图识别成功，引擎可以正常运行。",
+                "组件正常，本次无需修复。",
+            ]
         );
         assert_eq!(state_file.metadata().unwrap().modified().unwrap(), modified);
         fs::remove_dir_all(cache).unwrap();
@@ -401,20 +490,30 @@ mod tests {
         let cache = temporary("canonical");
         let expected = cache.join("ocr-v0.1.1-canonical-fixture");
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("dist/ocr");
-        let selected = check_in(&[], &cache, None, |_| {
-            fs::create_dir_all(expected.join("models")).unwrap();
-            for name in required_files() {
-                let from = source.join(&name);
-                let to = expected.join(name);
-                if fs::hard_link(&from, &to).is_err() {
-                    fs::copy(from, to).unwrap();
+        let mut report = Vec::new();
+        let selected = check_reporting(
+            &[],
+            &cache,
+            None,
+            |_| {
+                fs::create_dir_all(expected.join("models")).unwrap();
+                for name in required_files() {
+                    let from = source.join(name);
+                    let to = expected.join(name);
+                    if fs::hard_link(&from, &to).is_err() {
+                        fs::copy(from, to).unwrap();
+                    }
                 }
-            }
-            let canonical = expected.canonicalize().unwrap();
-            assert_ne!(canonical, expected);
-            Ok(canonical)
-        })
+                let canonical = expected.canonicalize().unwrap();
+                assert_ne!(canonical, expected);
+                Ok(canonical)
+            },
+            true,
+            &mut |step| report.push(step.to_owned()),
+        )
         .unwrap();
+        assert!(report.iter().any(|step| step.contains("修复包已解压")));
+        assert!(report.last().unwrap().contains("启用了新副本"));
         assert_eq!(selected, expected);
         assert_eq!(read_status(&cache).active.unwrap().path, expected);
         assert_eq!(

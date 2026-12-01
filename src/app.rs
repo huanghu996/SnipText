@@ -8,7 +8,10 @@ use crate::{
 use std::{
     collections::HashMap,
     ptr,
-    sync::{mpsc, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, OnceLock,
+    },
     thread,
 };
 use windows_sys::Win32::{
@@ -33,10 +36,14 @@ enum Event {
     ScheduledUpdate,
     Checked(String, bool, Result<Option<update::Staged>, String>),
     Installing(Result<(), String>),
+    OcrCheckStep(String),
     OcrHealth(bool, Result<(), String>),
+    ServiceTested(Arc<AtomicBool>, Result<(), String>),
     Saved(Result<(), String>),
-    Recognized(u64, bool, Result<String, String>),
-    Translated(u64, Result<String, String>),
+    Recognized(u64, bool, String, Result<String, String>),
+    PopupLanguagesChanged(usize, usize),
+    PopupClosed(usize),
+    Translated(u64, Arc<AtomicBool>, Result<String, String>),
 }
 static EVENTS: OnceLock<(mpsc::Sender<Event>, u32)> = OnceLock::new();
 static EXPLORER: OnceLock<u32> = OnceLock::new();
@@ -59,6 +66,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         )),
         WM_TIMER if w == 1 => send(Event::ScheduledUpdate),
         ui::SHOW_SETTINGS => send(Event::Settings),
+        crate::ocr_popup::LANGUAGE_CHANGED => send(Event::PopupLanguagesChanged(w, l as usize)),
+        crate::ocr_popup::POPUP_CLOSED => send(Event::PopupClosed(w)),
         ui::TRAY_MSG if l as u32 == WM_LBUTTONDBLCLK => send(Event::Settings),
         ui::TRAY_MSG if l as u32 == WM_RBUTTONUP || l as u32 == WM_CONTEXTMENU => send(Event::Tray),
         WM_COMMAND => {
@@ -123,18 +132,31 @@ impl Drop for Bindings {
         self.retain(&[]);
     }
 }
+struct TranslationRequest {
+    popup_token: u64,
+    source: Arc<str>,
+    pair: translate::LanguagePair,
+    cancelled: Arc<AtomicBool>,
+}
+
 struct App {
     hwnd: HWND,
     icon: HICON,
     cfg: Config,
     bindings: Bindings,
     settings: Option<ui::Settings>,
+    service_test_running: bool,
+    pending_service_test: Option<(Arc<AtomicBool>, config::OnlineService, String)>,
     result_popup: Option<(u64, ResultPopup)>,
+    translation_source: Option<Arc<str>>,
+    pending_translation: Option<TranslationRequest>,
+    translation_workers: usize,
     warning: String,
     running: bool,
     busy: bool,
     ocr_checking: bool,
     ocr_status: String,
+    ocr_report: Vec<String>,
     saving: usize,
     generation: u64,
     checking: bool,
@@ -150,7 +172,7 @@ impl App {
     }
     fn report(&self, text: &str) {
         if let Some(s) = &self.settings {
-            ui::set_text(s.feedback, text);
+            ui::set_message(s.feedback, text);
         }
         self.notify(text);
     }
@@ -163,6 +185,7 @@ impl App {
         match unsafe { ui::Settings::new(&self.cfg, &self.warning) } {
             Ok(form) => {
                 form.set_ocr_status(&self.ocr_status, self.ocr_checking);
+                form.set_ocr_report(&self.ocr_report);
                 form.set_update_status(&self.update_status, self.checking);
                 self.settings = Some(form);
             }
@@ -192,6 +215,7 @@ impl App {
             form.select_page(About);
             error
         })?;
+        let language_changed = self.cfg.ui_language != cfg.ui_language;
         let startup_changed = self.cfg.autostart != cfg.autostart;
         let repo_changed = self.cfg.update_repo != cfg.update_repo;
         let enable_updates = !self.cfg.auto_update && cfg.auto_update;
@@ -206,7 +230,8 @@ impl App {
                         form.select_page(hotkey_pages[i]);
                         return Err(format!(
                             "「{}」绑定 {} 失败，请更换组合键。{err}",
-                            ACTIONS[i], cfg.keys[i]
+                            crate::i18n::tr(ACTIONS[i]),
+                            cfg.keys[i]
                         ));
                     }
                 }
@@ -238,6 +263,7 @@ impl App {
             self.update_status = "更新设置已保存。".into();
         }
         self.cfg = cfg;
+        crate::i18n::apply(&self.cfg.ui_language);
         self.warning = if unavailable.is_empty() {
             String::new()
         } else {
@@ -247,7 +273,17 @@ impl App {
             )
         };
         self.settings.take();
-        self.notify(&format!("设置已保存。{}", self.warning));
+        self.notify(&format!(
+            "{}{}",
+            crate::i18n::tr("设置已保存。"),
+            crate::i18n::message(&self.warning)
+        ));
+        if language_changed {
+            self.settings();
+            if let Some(form) = &mut self.settings {
+                form.select_page(ui::SettingsPage::General);
+            }
+        }
         if self.cfg.auto_update && (repo_changed || enable_updates) {
             self.check_updates(false);
         }
@@ -264,6 +300,8 @@ impl App {
         use capture::CaptureAction;
         // Hide the previous result before the desktop is frozen for the next selection.
         self.result_popup.take();
+        self.translation_source.take();
+        self.pending_translation.take();
         let selection = if index == 0 {
             let [copy, cancel, save, ocr, translate] = self.cfg.toolbar_buttons;
             capture::select_with_toolbar(&capture::ToolbarOptions {
@@ -328,7 +366,12 @@ impl App {
         } else {
             "正在识别选区文字…"
         };
-        match ResultPopup::show(self.hwnd, area, title, status) {
+        match ResultPopup::show(
+            self.hwnd,
+            area,
+            crate::i18n::tr(title),
+            crate::i18n::tr(status),
+        ) {
             Ok(popup) => self.result_popup = Some((token, popup)),
             Err(error) if translate => {
                 self.report(&error);
@@ -339,11 +382,8 @@ impl App {
         self.busy = true;
         let lang = self.cfg.language.clone();
         thread::spawn(move || {
-            send(Event::Recognized(
-                token,
-                translate,
-                ocr::recognize(&crop, &lang),
-            ));
+            let result = ocr::recognize(&crop, &lang);
+            send(Event::Recognized(token, translate, lang, result));
         });
     }
     fn active_popup(&self, token: u64) -> Option<&ResultPopup> {
@@ -352,17 +392,60 @@ impl App {
             .filter(|(id, popup)| *id == token && popup.is_open())
             .map(|(_, popup)| popup)
     }
-    fn start_translation(&mut self, token: u64, source: String) {
+    fn translate_recognized_text(&mut self, token: u64, source: String, ocr_language: &str) {
         let Some(popup) = self.active_popup(token) else {
             return;
         };
+        popup.set_language_pair(translate::LanguagePair::detect_for_ocr(
+            &source,
+            ocr_language,
+        ));
+        self.translation_source = Some(Arc::from(source));
+        self.request_translation(token);
+    }
+    fn request_translation(&mut self, token: u64) {
+        let (Some(popup), Some(source)) = (self.active_popup(token), &self.translation_source)
+        else {
+            return;
+        };
+        let Some(pair) = popup.language_pair() else {
+            return;
+        };
+        popup.set_text(crate::i18n::tr("正在翻译…"));
+        self.pending_translation = Some(TranslationRequest {
+            popup_token: token,
+            source: Arc::clone(source),
+            pair,
+            cancelled: popup.closed_flag(),
+        });
+        self.run_pending_translation();
+    }
+    fn run_pending_translation(&mut self) {
+        // Start a new language choice while the previous HTTP request winds down.
+        // Rapid edits replace the queued request instead of accumulating workers.
+        if self.translation_workers >= 2 {
+            return;
+        }
+        let Some(request) = self.pending_translation.take() else {
+            return;
+        };
+        if request.cancelled.load(Ordering::Acquire) {
+            return;
+        }
         let cfg = self.cfg.clone();
-        popup.set_text("正在翻译…");
-        let closed = popup.closed_flag();
-        self.busy = true;
+        self.translation_workers += 1;
         thread::spawn(move || {
-            let result = translate::translate_selection(&source, &cfg, &closed);
-            send(Event::Translated(token, result));
+            let result = translate::translate_selection(
+                &request.source,
+                &cfg,
+                request.pair,
+                &request.cancelled,
+            );
+            send(Event::Translated(
+                request.popup_token,
+                request.cancelled,
+                result,
+            ));
         });
     }
 
@@ -377,7 +460,7 @@ impl App {
         if command == ui::EXPORT_CONFIG {
             if let Some(path) = form.choose_export_file()? {
                 transfer::export(&path, &self.cfg, &password)?;
-                ui::set_text(
+                ui::set_message(
                     form.feedback,
                     "加密备份已保存，包含已保存的设置和翻译服务密钥。",
                 );
@@ -397,9 +480,26 @@ impl App {
             } else {
                 "已读入备份。可以切换分类核对；点「保存设置」会替换本机配置，点「取消」放弃。"
             };
-            ui::set_text(form.feedback, message);
+            ui::set_message(form.feedback, message);
         }
         Ok(())
+    }
+    fn run_next_service_test(&mut self) {
+        if self.service_test_running {
+            return;
+        }
+        // A slow request may still be finishing after its settings were edited.
+        // Keep only the newest pending test, and use a single worker at a time.
+        if let Some((cancelled, service, key)) = self.pending_service_test.take() {
+            if cancelled.load(Ordering::Acquire) {
+                return;
+            }
+            self.service_test_running = true;
+            thread::spawn(move || {
+                let result = translate::test_service(&service, key, &cancelled);
+                send(Event::ServiceTested(cancelled, result));
+            });
+        }
     }
     fn command(&mut self, id: usize) {
         if self.installing {
@@ -409,14 +509,14 @@ impl App {
             ui::EXPORT_CONFIG | ui::IMPORT_CONFIG => {
                 if let Err(error) = self.migrate_settings(id) {
                     if let Some(s) = &self.settings {
-                        ui::set_text(s.feedback, &error);
+                        ui::set_message(s.feedback, &error);
                     }
                 }
             }
             ui::OPEN_AUTHOR | ui::OPEN_PROJECT | ui::OPEN_LICENSES => {
                 if let Some(s) = &self.settings {
                     if let Err(error) = s.open_about_link(id) {
-                        ui::set_text(s.feedback, &error);
+                        ui::set_message(s.feedback, &error);
                     }
                 }
             }
@@ -424,14 +524,14 @@ impl App {
                 if let Err(e) = self.apply_settings() {
                     self.refresh_startup_status();
                     if let Some(s) = &self.settings {
-                        ui::set_text(s.feedback, &e);
+                        ui::set_message(s.feedback, &e);
                     }
                 }
             }
             ui::CHOOSE_SCREENSHOT_DIRECTORY => {
                 if let Some(s) = &mut self.settings {
                     if let Err(error) = s.choose_screenshot_directory() {
-                        ui::set_text(s.feedback, &error);
+                        ui::set_message(s.feedback, &error);
                     }
                 }
             }
@@ -447,10 +547,20 @@ impl App {
                 self.refresh_startup_status();
             }
             ui::REPAIR_STARTUP => self.repair_startup(),
+            ui::TEST_SERVICE => {
+                if let Some(test) = self
+                    .settings
+                    .as_mut()
+                    .and_then(ui::Settings::begin_service_test)
+                {
+                    self.pending_service_test = Some(test);
+                    self.run_next_service_test();
+                }
+            }
             ui::SERVICE_LIST..=ui::MOVE_SERVICE_DOWN => {
                 if let Some(s) = &mut self.settings {
                     if let Err(error) = s.service_command(id) {
-                        ui::set_text(s.feedback, &error);
+                        ui::set_message(s.feedback, &error);
                     }
                 }
             }
@@ -476,7 +586,13 @@ impl App {
             ui::MENU_SETTINGS => self.settings(),
             ui::MENU_EXIT => self.running = false,
             ui::MENU_UPDATES => self.show_updates(),
-            ui::MENU_REPAIR_OCR => self.check_ocr(true),
+            ui::MENU_REPAIR_OCR => {
+                self.settings();
+                if let Some(form) = &mut self.settings {
+                    form.select_page(ui::SettingsPage::Ocr);
+                }
+                self.check_ocr(true);
+            }
             n if (ui::MENU_ACTION..ui::MENU_ACTION + 3).contains(&n) => {
                 self.action(n - ui::MENU_ACTION)
             }
@@ -497,13 +613,16 @@ impl App {
         }
         self.ocr_checking = true;
         self.ocr_status = "正在检查文字识别组件…".into();
+        self.ocr_report.clear();
+        self.ocr_report.push(self.ocr_status.clone());
         if let Some(s) = &self.settings {
             s.set_ocr_status(&self.ocr_status, true);
+            s.set_ocr_report(&self.ocr_report);
         }
-        if manual {
-            self.notify("正在检查文字识别，缺少的文件会自动补齐。");
-        }
-        thread::spawn(move || send(Event::OcrHealth(manual, ocr::prepare())));
+        thread::spawn(move || {
+            let result = ocr::prepare(manual, &mut |step| send(Event::OcrCheckStep(step.into())));
+            send(Event::OcrHealth(manual, result));
+        });
     }
     fn update_status(&mut self, text: &str) {
         self.update_status = text.to_string();
@@ -527,12 +646,12 @@ impl App {
             return;
         };
         if form.startup_enabled() != self.cfg.autostart {
-            ui::set_text(form.feedback, "请先保存开机启动设置，再修复启动项。");
+            ui::set_message(form.feedback, "请先保存开机启动设置，再修复启动项。");
             return;
         }
         match startup::repair(self.cfg.autostart) {
-            Ok(_) => ui::set_text(form.feedback, "启动项已按当前设置修复。"),
-            Err(error) => ui::set_text(form.feedback, &error),
+            Ok(_) => ui::set_message(form.feedback, "启动项已按当前设置修复。"),
+            Err(error) => ui::set_message(form.feedback, &error),
         }
         self.refresh_startup_status();
     }
@@ -560,6 +679,8 @@ impl App {
     }
     fn install_when_idle(&mut self) {
         if self.busy
+            || self.translation_workers != 0
+            || self.service_test_running
             || self.ocr_checking
             || self.saving > 0
             || self.installing
@@ -579,6 +700,19 @@ impl App {
             return;
         }
         match event {
+            Event::OcrCheckStep(step) => {
+                self.ocr_report.push(step);
+                if let Some(form) = &self.settings {
+                    form.set_ocr_report(&self.ocr_report);
+                }
+            }
+            Event::ServiceTested(token, result) => {
+                self.service_test_running = false;
+                if let Some(form) = &mut self.settings {
+                    form.finish_service_test(&token, result);
+                }
+                self.run_next_service_test();
+            }
             Event::Hotkey(id) => {
                 if let Some(i) = self.cfg.keys.iter().position(|k| {
                     Chord::parse(k).ok().and_then(|c| self.bindings.ids.get(&c)) == Some(&id)
@@ -600,8 +734,12 @@ impl App {
                     .err()
                     .cloned()
                     .unwrap_or_else(|| "文字识别已就绪。".into());
+                if result.is_err() && self.ocr_report.last() != Some(&self.ocr_status) {
+                    self.ocr_report.push(self.ocr_status.clone());
+                }
                 if let Some(s) = &self.settings {
                     s.set_ocr_status(&self.ocr_status, false);
+                    s.set_ocr_report(&self.ocr_report);
                 }
                 match result {
                     Ok(()) if manual => self.notify("文字识别已就绪。现在可以框选图片里的文字了。"),
@@ -668,18 +806,21 @@ impl App {
                     self.settings.take();
                 }
             }
-            Event::Recognized(token, to_translate, out) => {
+            Event::Recognized(token, to_translate, language, out) => {
                 self.busy = false;
                 if !to_translate {
                     let (message, fallback) = match out {
                         Ok(text) => match capture::copy_text(&text) {
                             Ok(()) => (text, "识别文字已复制。"),
                             Err(_) => (
-                                format!("剪贴板正忙，文字未复制。\r\n\r\n{text}"),
+                                format!(
+                                    "{}\r\n\r\n{text}",
+                                    crate::i18n::tr("剪贴板正忙，文字未复制。")
+                                ),
                                 "剪贴板正忙，文字未复制。",
                             ),
                         },
-                        Err(e) => (e, ""),
+                        Err(e) => (crate::i18n::message(&e), ""),
                     };
                     match self.result_popup.as_mut() {
                         Some((id, popup)) if *id == token => {
@@ -694,21 +835,40 @@ impl App {
                     }
                 } else {
                     match out {
-                        Ok(source) => self.start_translation(token, source),
+                        Ok(source) => self.translate_recognized_text(token, source, &language),
                         Err(error) => {
                             if let Some(popup) = self.active_popup(token) {
-                                popup.set_text(&error);
+                                popup.set_text(&crate::i18n::message(&error));
                             }
                         }
                     }
                 }
             }
-            Event::Translated(token, out) => {
-                self.busy = false;
-                if let Some(popup) = self.active_popup(token) {
-                    let message = out.unwrap_or_else(|error| error);
-                    popup.set_text(&message);
+            Event::PopupLanguagesChanged(identity, revision) => {
+                if let Some((token, popup)) = &self.result_popup {
+                    if popup.identity() == identity && popup.language_revision() == revision {
+                        self.request_translation(*token);
+                    }
                 }
+            }
+            Event::PopupClosed(identity) => {
+                if self
+                    .result_popup
+                    .as_ref()
+                    .is_some_and(|(_, popup)| popup.identity() == identity)
+                {
+                    self.translation_source.take();
+                    self.pending_translation.take();
+                }
+            }
+            Event::Translated(token, cancelled, out) => {
+                self.translation_workers -= 1;
+                if !cancelled.load(Ordering::Acquire) {
+                    if let Some(popup) = self.active_popup(token) {
+                        popup.set_text(&out.unwrap_or_else(|error| crate::i18n::message(&error)));
+                    }
+                }
+                self.run_pending_translation();
             }
         }
     }
@@ -742,18 +902,25 @@ pub fn run() -> Result<(), String> {
             Ok((cfg, fresh)) => (cfg, fresh, String::new()),
             Err(e) => (Config::default(), false, e),
         };
+        crate::i18n::apply(&cfg.ui_language);
         let mut app = App {
             hwnd,
             icon,
             cfg,
             bindings: Bindings::new(hwnd),
             settings: None,
+            service_test_running: false,
+            pending_service_test: None,
             result_popup: None,
+            translation_source: None,
+            pending_translation: None,
+            translation_workers: 0,
             warning,
             running: true,
             busy: false,
             ocr_checking: false,
             ocr_status: String::new(),
+            ocr_report: Vec::new(),
             saving: 0,
             generation: 0,
             checking: false,
@@ -776,18 +943,24 @@ pub fn run() -> Result<(), String> {
                 Ok(()) => (),
                 Err(_) => warnings.push(format!(
                     "{} 的 {} 无法注册，请在设置中改绑。",
-                    ACTIONS[i], key
+                    crate::i18n::tr(ACTIONS[i]),
+                    key
                 )),
             }
         }
-        app.warning = warnings.join(" ");
+        app.warning = warnings
+            .iter()
+            .map(|w| crate::i18n::message(w))
+            .collect::<Vec<_>>()
+            .join(" ");
         if first_launch && app.cfg.autostart {
             if let Err(e) = startup::initialize_new_profile() {
-                app.warning.push_str(&e);
+                app.warning.push_str(&crate::i18n::message(&e));
             }
         }
         if !ui::tray(hwnd, icon, NIM_ADD, None) {
-            app.warning.push_str(" 托盘暂时不可用。");
+            app.warning.push(' ');
+            app.warning.push_str(crate::i18n::tr("托盘暂时不可用。"));
         }
         if !app.warning.is_empty() {
             app.settings();

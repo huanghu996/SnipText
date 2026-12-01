@@ -223,8 +223,14 @@ fn freeze() -> Result<Vec<Tile>, String> {
             return Err("显示器配置已变化，请重新截图".into());
         }
         let pixels = match hdr::mapping(&profiles, &name, handle as usize)? {
-            Some(mapping) => hdr::capture(handle as usize, width, height, mapping)
-                .map_err(|e| format!("显示器 {name} HDR 截图失败：{e}"))?,
+            Some(mapping) => {
+                hdr::capture(handle as usize, width, height, mapping).map_err(|e| {
+                    crate::i18n::format(
+                        "显示器 {0} HDR 截图失败：{1}",
+                        &[&name, &crate::i18n::message(&e.to_string())],
+                    )
+                })?
+            }
             None => {
                 // XCap's GDI backend computes its single-surface byte count in i32.
                 if bytes > i32::MAX as usize {
@@ -255,10 +261,31 @@ fn pixel_bytes(width: u32, height: u32) -> Result<usize, String> {
         .ok_or_else(|| "截图尺寸无效".into())
 }
 
-fn crop_tiles(tiles: &[Tile], area: Area) -> Result<Crop, String> {
+fn crop_tiles(tiles: &mut [Tile], area: Area) -> Result<Crop, String> {
     let width = area.width() as u32;
     let height = area.height() as u32;
     let len = pixel_bytes(width, height)?;
+    // Later tiles paint over earlier ones on mirrored or overlapping displays.
+    let last = tiles
+        .iter()
+        .rposition(|tile| tile.area.intersection(area).is_some());
+    let mut rgba = match last.filter(|&index| tiles[index].area == area) {
+        Some(index) => std::mem::take(&mut tiles[index].pixels),
+        None => copy_region(tiles, area, len)?,
+    };
+    for pixel in rgba.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+        pixel[3] = 255;
+    }
+    Ok(Crop {
+        width,
+        height,
+        rgba,
+    })
+}
+
+fn copy_region(tiles: &[Tile], area: Area, len: usize) -> Result<Vec<u8>, String> {
+    let width = area.width() as usize;
     let mut rgba = Vec::new();
     rgba.try_reserve_exact(len)
         .map_err(|_| "内存不足，无法创建选区图片")?;
@@ -269,21 +296,13 @@ fn crop_tiles(tiles: &[Tile], area: Area) -> Result<Crop, String> {
                 let src = ((y - tile.area.1) as usize * tile.area.width() as usize
                     + (part.0 - tile.area.0) as usize)
                     * 4;
-                let dst = ((y - area.1) as usize * width as usize + (part.0 - area.0) as usize) * 4;
+                let dst = ((y - area.1) as usize * width + (part.0 - area.0) as usize) * 4;
                 let n = part.width() as usize * 4;
                 rgba[dst..dst + n].copy_from_slice(&tile.pixels[src..src + n]);
             }
         }
     }
-    for pixel in rgba.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
-        pixel[3] = 255;
-    }
-    Ok(Crop {
-        width,
-        height,
-        rgba,
-    })
+    Ok(rgba)
 }
 
 struct Overlay {
@@ -327,7 +346,11 @@ impl Overlay {
 }
 
 fn win_error(operation: &str) -> String {
-    format!("{operation}：{}", std::io::Error::last_os_error())
+    format!(
+        "{}: {}",
+        crate::i18n::tr(operation),
+        std::io::Error::last_os_error()
+    )
 }
 
 unsafe fn toggle_outline(hwnd: HWND, dc: HDC, area: Area) {
@@ -356,8 +379,17 @@ unsafe fn paint(hwnd: HWND, state: &Overlay) {
         let dc = BeginPaint(hwnd, &mut ps);
         if !dc.is_null() {
             FillRect(dc, &ps.rcPaint, GetStockObject(BLACK_BRUSH));
+            let dirty = Area(
+                ps.rcPaint.left,
+                ps.rcPaint.top,
+                ps.rcPaint.right,
+                ps.rcPaint.bottom,
+            );
             for tile in &state.tiles {
                 let area = tile.area.translated(-state.desktop.0, -state.desktop.1);
+                if area.intersection(dirty).is_none() {
+                    continue;
+                }
                 let w = area.width();
                 let h = area.height();
                 let mut info: BITMAPINFO = zeroed();
@@ -591,7 +623,8 @@ fn select(options: Option<ToolbarOptions>) -> Result<Option<(Crop, CaptureAction
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             class.lpszClassName,
-            w!("点击起点和终点，或按住拖动框选。Esc 取消"),
+            crate::config::wide(crate::i18n::tr("点击起点和终点，或按住拖动框选。Esc 取消"))
+                .as_ptr(),
             WS_POPUP,
             desktop.0,
             desktop.1,
@@ -661,7 +694,7 @@ fn select(options: Option<ToolbarOptions>) -> Result<Option<(Crop, CaptureAction
         .zip(state.action)
         .map(|(area, action)| {
             let screen = area.translated(desktop.0, desktop.1);
-            crop_tiles(&state.tiles, screen).map(|crop| (crop, action, screen.rect()))
+            crop_tiles(&mut state.tiles, screen).map(|crop| (crop, action, screen.rect()))
         })
         .transpose()
 }
@@ -933,12 +966,32 @@ mod tests {
             area: Area(0, -1, 1, 1),
             pixels: vec![4, 5, 6, 0, 40, 50, 60, 0],
         };
-        let output = crop_tiles(&[left, right], Area(-1, -1, 1, 1)).unwrap();
+        let output = crop_tiles(&mut [left, right], Area(-1, -1, 1, 1)).unwrap();
         assert_eq!((output.width, output.height), (2, 2));
         assert_eq!(
             output.rgba,
             [0, 0, 0, 255, 6, 5, 4, 255, 30, 20, 10, 255, 60, 50, 40, 255]
         );
+    }
+
+    #[test]
+    fn whole_monitor_reuses_its_buffer_and_respects_overlapping_displays() {
+        let whole = Area(-2, 0, 0, 1);
+        let full = || Tile {
+            area: whole,
+            pixels: vec![1, 2, 3, 0, 4, 5, 6, 0],
+        };
+        let overlap = || Tile {
+            area: Area(-1, 0, 0, 1),
+            pixels: vec![7, 8, 9, 0],
+        };
+        let mut tiles = [overlap(), full()];
+        let pixels = tiles[1].pixels.as_ptr();
+        let output = crop_tiles(&mut tiles, whole).unwrap();
+        assert_eq!(output.rgba.as_ptr(), pixels);
+        assert_eq!(output.rgba, [3, 2, 1, 255, 6, 5, 4, 255]);
+        let output = crop_tiles(&mut [full(), overlap()], whole).unwrap();
+        assert_eq!(output.rgba, [3, 2, 1, 255, 9, 8, 7, 255]);
     }
 
     #[test]

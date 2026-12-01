@@ -78,37 +78,47 @@ unsafe fn file_dialog(kind: DialogKind) -> windows::core::Result<IFileDialog> {
     match kind {
         DialogKind::Screenshot => {
             dialog.SetOptions(options | FOS_OVERWRITEPROMPT)?;
-            dialog.SetTitle(w!("保存截图"))?;
+            dialog.SetTitle(PCWSTR(wide(crate::i18n::tr("保存截图")).as_ptr()))?;
             dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
-                pszName: w!("PNG 图片 (*.png)"),
+                pszName: PCWSTR(wide(crate::i18n::tr("PNG 图片 (*.png)")).as_ptr()),
                 pszSpec: w!("*.png"),
             }])?;
             dialog.SetDefaultExtension(w!("png"))?;
             let mut now: SYSTEMTIME = mem::zeroed();
             GetLocalTime(&mut now);
             let name = wide(&format!(
-                "截图 {:04}-{:02}-{:02} {:02}{:02}{:02}.png",
-                now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond
+                "{} {:04}-{:02}-{:02} {:02}{:02}{:02}.png",
+                crate::i18n::tr("截图"),
+                now.wYear,
+                now.wMonth,
+                now.wDay,
+                now.wHour,
+                now.wMinute,
+                now.wSecond
             ));
             dialog.SetFileName(PCWSTR(name.as_ptr()))?;
         }
         DialogKind::Folder => {
             dialog.SetOptions(options | FOS_PICKFOLDERS)?;
-            dialog.SetTitle(w!("选择截图保存目录"))?;
+            dialog.SetTitle(PCWSTR(wide(crate::i18n::tr("选择截图保存目录")).as_ptr()))?;
         }
         DialogKind::ExportConfig | DialogKind::ImportConfig => {
             dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
-                pszName: w!("SnipText 加密配置备份 (*.snipconfig)"),
+                pszName: PCWSTR(
+                    wide(crate::i18n::tr("SnipText 加密配置备份 (*.snipconfig)")).as_ptr(),
+                ),
                 pszSpec: w!("*.snipconfig"),
             }])?;
             dialog.SetDefaultExtension(w!("snipconfig"))?;
             if matches!(kind, DialogKind::ExportConfig) {
                 dialog.SetOptions(options | FOS_OVERWRITEPROMPT)?;
-                dialog.SetTitle(w!("导出加密配置"))?;
-                dialog.SetFileName(w!("SnipText-配置备份.snipconfig"))?;
+                dialog.SetTitle(PCWSTR(wide(crate::i18n::tr("导出加密配置")).as_ptr()))?;
+                dialog.SetFileName(PCWSTR(
+                    wide(crate::i18n::tr("SnipText-配置备份.snipconfig")).as_ptr(),
+                ))?;
             } else {
                 dialog.SetOptions(options | FOS_FILEMUSTEXIST)?;
-                dialog.SetTitle(w!("导入加密配置"))?;
+                dialog.SetTitle(PCWSTR(wide(crate::i18n::tr("导入加密配置")).as_ptr()))?;
             }
         }
     }

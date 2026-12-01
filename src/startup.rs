@@ -270,9 +270,13 @@ fn repair_in(root: HKEY, desired: Option<Value>) -> Result<StartupChange, String
     change.apply(RUN, entries.run, desired)?;
     if enabled && approved == Approval::Disabled {
         if let Err(error) = change.apply(APPROVED, entries.approval, None) {
-            change
-                .rollback()
-                .map_err(|rollback| format!("{error} {rollback}"))?;
+            change.rollback().map_err(|rollback| {
+                format!(
+                    "{} {}",
+                    crate::i18n::message(&error),
+                    crate::i18n::message(&rollback)
+                )
+            })?;
             return Err(error);
         }
     }

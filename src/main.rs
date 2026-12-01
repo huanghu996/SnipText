@@ -3,6 +3,7 @@
 mod app;
 mod capture;
 mod config;
+mod i18n;
 mod ocr;
 mod ocr_download;
 mod ocr_health;
@@ -16,6 +17,7 @@ mod ui;
 mod update;
 
 fn main() {
+    i18n::apply("system");
     if let Err(err) = app::run() {
         ui::error(&err);
     }

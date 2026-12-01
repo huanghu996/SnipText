@@ -1,6 +1,13 @@
-use super::{enable, get_text, set_text, wide, Form, Surface, TextRole};
+use super::{enable, get_text, set_message, set_text, wide, Form, Surface, TextRole};
 use crate::config::{self, OnlineService};
-use std::collections::HashMap;
+use crate::i18n::tr;
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
 use windows_sys::Win32::{
     Foundation::HWND,
     UI::{Controls::EM_SETSEL, Input::KeyboardAndMouse::SetFocus, WindowsAndMessaging::*},
@@ -11,12 +18,14 @@ const ADD_SERVICE: usize = 516;
 const REMOVE_SERVICE: usize = 517;
 const MOVE_SERVICE_UP: usize = 518;
 pub const MOVE_SERVICE_DOWN: usize = 519;
+pub const TEST_SERVICE: usize = 526;
 const NAME: usize = 246;
 const BASE: usize = 215;
 const MODEL: usize = 216;
 const KEY: usize = 217;
 pub(super) const HTTP_CONSENT: usize = 252;
 const ONLINE_HELP: usize = 253;
+const TEST_STATUS: usize = 254;
 
 struct Draft {
     service: OnlineService,
@@ -57,6 +66,7 @@ fn draft_entries(
 }
 
 pub(super) struct ServiceEditor {
+    window: HWND,
     list: HWND,
     name: HWND,
     base: HWND,
@@ -65,6 +75,8 @@ pub(super) struct ServiceEditor {
     online_labels: [HWND; 4],
     online_help: HWND,
     http_consent: HWND,
+    test: HWND,
+    test_status: HWND,
     local_title: HWND,
     local_help: HWND,
     remove: HWND,
@@ -80,7 +92,7 @@ fn row(index: usize, name: &str) -> Vec<u16> {
         "{}. {}",
         index + 1,
         if name.is_empty() {
-            "未命名服务"
+            tr("未命名服务")
         } else {
             name
         }
@@ -108,8 +120,8 @@ impl ServiceEditor {
         let down = form.button("下移", MOVE_SERVICE_DOWN, [285, 343, 70, 28]);
         let field = |label, id, y, flags| {
             (
-                form.label(label, [369, y + 5, 69, 23]),
-                form.edit("", id, [439, y, 229, 28], flags | ES_AUTOHSCROLL as u32),
+                form.label(label, [369, y + 5, 81, 23]),
+                form.edit("", id, [451, y, 217, 28], flags | ES_AUTOHSCROLL as u32),
             )
         };
         let (name_label, name) = field("名称", NAME, 190, 0);
@@ -121,7 +133,7 @@ impl ServiceEditor {
             "支持 Chat Completions 接口。服务无需密钥时可留空。",
             ONLINE_HELP,
             windows_sys::Win32::System::SystemServices::SS_NOPREFIX as u32,
-            [369, 343, 299, 40],
+            [369, 342, 299, 46],
             0,
         );
         let http_consent = form.checkbox(
@@ -130,6 +142,15 @@ impl ServiceEditor {
             [369, 340, 299, 36],
             false,
         );
+        let test = form.button("测试 API", TEST_SERVICE, [208, 398, 112, 32]);
+        let test_status = form.control(
+            "STATIC",
+            "",
+            TEST_STATUS,
+            windows_sys::Win32::System::SystemServices::SS_NOPREFIX as u32,
+            [334, 392, 334, 66],
+            0,
+        );
         let local_title = form.title("本地英译中", [369, 190, 299, 28], TextRole::Section);
         let local_help = form.label(
             "在这台电脑上将英语译成简体中文。无需网络或密钥。默认最后尝试，也可以上移优先使用。",
@@ -137,6 +158,7 @@ impl ServiceEditor {
         );
         let entries = draft_entries(services, local_position, &HashMap::new());
         let editor = Self {
+            window: form.hwnd,
             list,
             name,
             base,
@@ -145,6 +167,8 @@ impl ServiceEditor {
             online_labels: [name_label, base_label, model_label, key_label],
             online_help,
             http_consent,
+            test,
+            test_status,
             local_title,
             local_help,
             remove,
@@ -165,6 +189,7 @@ impl ServiceEditor {
         keys: &HashMap<String, String>,
         surface: &Surface,
     ) {
+        self.invalidate_test(surface);
         // Replace the old selection without flushing its controls into the imported draft.
         self.active = None;
         self.entries = draft_entries(services, local_position, keys);
@@ -181,7 +206,14 @@ impl ServiceEditor {
 
     fn enable_controls(&self) {
         let active = self.selected_online();
-        for field in [self.name, self.base, self.model, self.key, self.remove] {
+        for field in [
+            self.name,
+            self.base,
+            self.model,
+            self.key,
+            self.remove,
+            self.test,
+        ] {
             enable(field, active);
         }
         enable(self.up, self.active.is_some_and(|i| i > 0));
@@ -194,11 +226,14 @@ impl ServiceEditor {
     fn show_details(&self, surface: &Surface) {
         let online = self.selected_online();
         unsafe {
-            for control in self
-                .online_labels
-                .into_iter()
-                .chain([self.name, self.base, self.model, self.key])
-            {
+            for control in self.online_labels.into_iter().chain([
+                self.name,
+                self.base,
+                self.model,
+                self.key,
+                self.test,
+                self.test_status,
+            ]) {
                 ShowWindow(control, if online { SW_SHOWNA } else { SW_HIDE });
             }
             for control in [self.local_title, self.local_help] {
@@ -227,7 +262,7 @@ impl ServiceEditor {
             for (i, entry) in self.entries.iter().enumerate() {
                 let name = match entry {
                     Entry::Online(draft) => &draft.service.name,
-                    Entry::Local => "本地英译中",
+                    Entry::Local => tr("本地英译中"),
                 };
                 SendMessageW(self.list, LB_ADDSTRING, 0, row(i, name).as_ptr() as isize);
             }
@@ -293,6 +328,7 @@ impl ServiceEditor {
             .ok()
             .filter(|i| *i < self.entries.len());
         if self.active != target {
+            self.invalidate_test(surface);
             self.flush(surface);
             self.show(target, surface)?;
         } else {
@@ -305,13 +341,14 @@ impl ServiceEditor {
         if id == SERVICE_LIST {
             return self.read_selection(surface);
         }
+        self.invalidate_test(surface);
         self.flush(surface);
         let index = self.active;
         let target = match (id, index) {
             (ADD_SERVICE, _) => {
                 let service = OnlineService {
                     id: config::new_service_id(),
-                    name: "新服务".into(),
+                    name: tr("新服务").into(),
                     base: String::new(),
                     model: String::new(),
                     trusted_http_base: None,
@@ -368,6 +405,67 @@ impl ServiceEditor {
             .filter(|i| i + 1 < self.entries.len())
     }
 
+    pub fn invalidate_test(&self, surface: &Surface) {
+        unsafe { invalidate_test(self.window, surface) }
+    }
+
+    pub fn begin_test(
+        &mut self,
+        surface: &Surface,
+    ) -> Option<(Arc<AtomicBool>, OnlineService, String)> {
+        if surface.service_test.borrow().is_some() {
+            return None;
+        }
+        self.flush(surface);
+        let Entry::Online(draft) = self.entries.get(self.active?)? else {
+            return None;
+        };
+        if let Err(error) = draft.service.completions_url() {
+            set_message(self.test_status, &error);
+            return None;
+        }
+        if draft.service.model.is_empty() {
+            set_message(self.test_status, "请输入模型名称后再测试。");
+            return None;
+        }
+        let token = Arc::new(AtomicBool::new(false));
+        surface.service_test.replace(Some(token.clone()));
+        enable(self.test, false);
+        set_message(self.test_status, "正在测试…");
+        Some((
+            token,
+            draft.service.clone(),
+            draft.key.clone().unwrap_or_default(),
+        ))
+    }
+
+    pub fn finish_test(
+        &self,
+        surface: &Surface,
+        token: &Arc<AtomicBool>,
+        result: Result<(), String>,
+    ) {
+        if !surface
+            .service_test
+            .borrow()
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, token))
+        {
+            return;
+        }
+        surface.service_test.take();
+        enable(self.test, true);
+        let message = if token.load(Ordering::Acquire) {
+            ""
+        } else {
+            match &result {
+                Ok(()) => "测试成功，服务已返回响应。",
+                Err(message) => message,
+            }
+        };
+        set_message(self.test_status, message);
+    }
+
     pub fn values(&mut self, surface: &Surface) -> (Vec<OnlineService>, Vec<(String, String)>) {
         self.flush(surface);
         let mut services = Vec::new();
@@ -384,6 +482,17 @@ impl ServiceEditor {
             }
         }
         (services, keys)
+    }
+}
+
+unsafe fn invalidate_test(window: HWND, surface: &Surface) {
+    if let Some(token) = surface.service_test.take() {
+        token.store(true, Ordering::Release);
+        enable(GetDlgItem(window, TEST_SERVICE as i32), true);
+    }
+    let status = GetDlgItem(window, TEST_STATUS as i32);
+    if !status.is_null() && GetWindowTextLengthW(status) > 0 {
+        set_text(status, "");
     }
 }
 
@@ -409,6 +518,7 @@ unsafe fn update_http_option(check: HWND, help: HWND, online: bool, base: &str, 
 }
 
 pub(super) unsafe fn http_consent_clicked(window: HWND, surface: &Surface) {
+    invalidate_test(window, surface);
     let check = GetDlgItem(window, HTTP_CONSENT as i32);
     let base = get_text(GetDlgItem(window, BASE as i32));
     let grant = (SendMessageW(check, BM_GETCHECK, 0, 0) != 0
@@ -422,6 +532,9 @@ pub(super) unsafe fn http_consent_clicked(window: HWND, surface: &Surface) {
 pub(super) unsafe fn edit_changed(window: HWND, field: usize, surface: &Surface) {
     if surface.loading_service.get() {
         return;
+    }
+    if matches!(field, NAME | BASE | MODEL | KEY) {
+        invalidate_test(window, surface);
     }
     match field {
         BASE => {
@@ -466,6 +579,95 @@ mod tests {
                 super::super::register(std::ptr::null_mut(), Some(DefWindowProcW)).unwrap()
             });
             Form::new("服务编辑回归", 700, 486).unwrap()
+        }
+    }
+
+    #[test]
+    fn api_test_tracks_only_the_active_online_draft_and_rejects_stale_results() {
+        let profiles = ["first", "second"].map(|id| OnlineService {
+            id: id.into(),
+            name: id.into(),
+            base: format!("https://{id}.example.test"),
+            model: "fixture".into(),
+            trusted_http_base: None,
+        });
+        let keys = HashMap::from([
+            ("first".into(), "first-fixture".into()),
+            ("second".into(), "second-fixture".into()),
+        ]);
+        let form = test_form();
+        unsafe {
+            let general = form.label("其他设置反馈", [0, 0, 100, 30]);
+            let mut editor = ServiceEditor::new(&form, &[], 0);
+            editor.stage_import(&profiles, 2, &keys, &form.surface);
+            editor.read_selection(&form.surface).unwrap();
+            set_text(editor.base, "https://draft.example.test");
+            set_text(editor.model, "unsaved-model");
+            set_text(editor.key, "unsaved-key");
+            let (first, service, key) = editor.begin_test(&form.surface).unwrap();
+            assert_eq!(
+                (service.base.as_str(), service.model.as_str(), key.as_str()),
+                ("https://draft.example.test", "unsaved-model", "unsaved-key")
+            );
+            assert!(editor.begin_test(&form.surface).is_none());
+            assert_ne!(
+                GetWindowLongW(editor.test, GWL_STYLE) as u32 & WS_DISABLED,
+                0
+            );
+            set_text(editor.name, "新草稿");
+            assert!(first.load(Ordering::Acquire));
+            assert_eq!(get_text(editor.test_status), "");
+            assert_eq!(
+                GetWindowLongW(editor.test, GWL_STYLE) as u32 & WS_DISABLED,
+                0
+            );
+
+            let (second, _, _) = editor.begin_test(&form.surface).unwrap();
+            editor.finish_test(&form.surface, &first, Err("旧请求".into()));
+            assert_eq!(get_text(editor.test_status), "正在测试…");
+            SendMessageW(editor.list, LB_SETCURSEL, 1, 0);
+            editor.read_selection(&form.surface).unwrap();
+            assert!(second.load(Ordering::Acquire));
+            let (current, _, current_key) = editor.begin_test(&form.surface).unwrap();
+            assert_eq!(current_key, "second-fixture");
+            editor.finish_test(&form.surface, &second, Ok(()));
+            editor.finish_test(&form.surface, &current, Err("模拟服务繁忙".into()));
+            assert_eq!(get_text(editor.test_status), "模拟服务繁忙");
+            assert_eq!(get_text(general), "其他设置反馈");
+            set_text(editor.model, "");
+            assert!(editor.begin_test(&form.surface).is_none());
+            assert!(get_text(editor.test_status).contains("模型"));
+            set_text(editor.model, "fixture");
+            set_text(editor.base, "http://draft.example.test");
+            assert!(editor.begin_test(&form.surface).is_none());
+            assert!(get_text(editor.test_status).contains("HTTP"));
+            SendMessageW(editor.http_consent, BM_CLICK, 0, 0);
+            let (http, _, anonymous) = editor.begin_test(&form.surface).unwrap();
+            assert!(anonymous.is_empty());
+            SendMessageW(editor.http_consent, BM_CLICK, 0, 0);
+            assert!(http.load(Ordering::Acquire));
+            set_text(editor.base, "https://draft.example.test");
+            let (before_local, _, _) = editor.begin_test(&form.surface).unwrap();
+            SendMessageW(editor.list, LB_SETCURSEL, 2, 0);
+            editor.read_selection(&form.surface).unwrap();
+            assert!(before_local.load(Ordering::Acquire));
+            assert!(editor.begin_test(&form.surface).is_none());
+            for h in [editor.test, editor.test_status] {
+                assert_eq!(GetWindowLongW(h, GWL_STYLE) as u32 & WS_VISIBLE, 0);
+            }
+            SendMessageW(editor.list, LB_SETCURSEL, 0, 0);
+            editor.read_selection(&form.surface).unwrap();
+            let (before_import, _, _) = editor.begin_test(&form.surface).unwrap();
+            editor.stage_import(&profiles, 2, &keys, &form.surface);
+            assert!(before_import.load(Ordering::Acquire));
+            editor.read_selection(&form.surface).unwrap();
+            let (complete, _, _) = editor.begin_test(&form.surface).unwrap();
+            editor.finish_test(&form.surface, &complete, Ok(()));
+            assert!(get_text(editor.test_status).contains("测试成功"));
+            assert_eq!(get_text(general), "其他设置反馈");
+            let (before_close, _, _) = editor.begin_test(&form.surface).unwrap();
+            drop(form);
+            assert!(before_close.load(Ordering::Acquire));
         }
     }
 

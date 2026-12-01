@@ -1,0 +1,114 @@
+设置已保存。	設定已儲存。	Settings saved.	設定を保存しました。
+请给截图工具条至少留一个按钮。	截圖工具列請至少保留一個按鈕。	Keep at least one capture toolbar button.	キャプチャーツールバーのボタンを1つ以上選んでください。
+「{0}」绑定 {1} 失败，请更换组合键。{2}	「{0}」無法使用 {1}，請更換快速鍵。{2}	Could not assign {1} to {0}. Choose another shortcut. {2}	「{0}」に {1} を割り当てられません。別のキーを選んでください。{2}
+{0} 正被占用。可从托盘使用对应功能，或修改快捷键。	{0} 已被占用。可從系統匣使用該功能，或變更快速鍵。	{0} is in use. Use the tray menu or choose another shortcut.	{0} は使用中です。トレイメニューを使うか、別のショートカットを設定してください。
+{0} 的 {1} 无法注册，请在设置中改绑。	{0} 的 {1} 無法註冊，請在設定中更換。	Could not register {1} for {0}. Change it in Settings.	{0} の {1} を登録できません。設定で変更してください。
+与另一个功能重复	與另一項功能的設定重複	Another action uses the same shortcut	他の機能と重複しています
+托盘暂时不可用。	系統匣暫時無法使用。	The system tray is unavailable.	通知領域を利用できません。
+上一项识别或翻译正在进行。	上一項辨識或翻譯仍在進行。	Recognition or translation is still in progress.	前の認識または翻訳が進行中です。
+上一项识别或翻译正在进行，稍后再试。	上一項辨識或翻譯仍在進行，請稍後再試。	Recognition or translation is still in progress. Try again shortly.	認識または翻訳が進行中です。しばらくしてから再試行してください。
+正在准备文字识别…	正在準備文字辨識…	Preparing text recognition…	文字認識を準備中…
+正在识别选区文字…	正在辨識選取範圍內的文字…	Reading the selected text…	選択範囲の文字を認識中…
+正在翻译…	正在翻譯…	Translating…	翻訳中…
+未能显示结果窗口，识别到的文字仍会复制到剪贴板。	無法顯示結果視窗，辨識文字仍會複製到剪貼簿。	Could not display the result. Recognized text will still be copied.	結果を表示できません。認識した文字はクリップボードにコピーします。
+请先填写迁移密码。导入时需要使用导出时的同一个密码。	請先輸入移轉密碼。匯入時需使用匯出時的密碼。	Enter a backup password. Use the same password to import the file.	移行用のパスワードを入力してください。読み込み時にも同じパスワードを使います。
+加密备份已保存，包含已保存的设置和翻译服务密钥。	已儲存加密備份，內含設定和翻譯服務金鑰。	Encrypted backup saved with your settings and translation API keys.	設定と翻訳サービスの API キーを暗号化して保存しました。
+已读入备份。原截图目录在本机不可用，已改为「下载」。点「保存设置」生效。	已讀取備份。原截圖資料夾無法使用，已改為「下載」。請按「儲存設定」套用。	Backup loaded. The original folder is unavailable, so Downloads is selected. Save to apply.	バックアップを読み込みました。元の保存先が使えないため「ダウンロード」を選択しました。保存すると適用します。
+已读入备份。可以切换分类核对；点「保存设置」会替换本机配置，点「取消」放弃。	已讀取備份。可切換分類核對，按「儲存設定」套用或按「取消」放棄。	Backup loaded. Review the settings, then save to apply or cancel to discard.	バックアップを読み込みました。各設定を確認して保存してください。キャンセルすると破棄します。
+请先保存开机启动设置，再修复启动项。	請先儲存登入時啟動的設定，再修復啟動項目。	Save your startup preference before repairing the startup entry.	先にログイン時の起動設定を保存してから修復してください。
+启动项已按当前设置修复。	已依目前設定修復啟動項目。	Startup entry repaired using your saved preference.	保存済みの設定に合わせてスタートアップを修復しました。
+正在检查文字识别组件…	正在檢查文字辨識元件…	Checking OCR components…	OCR コンポーネントを確認中…
+正在检查识别引擎、语言模型和字典…	正在檢查辨識引擎、語言模型和字典…	Checking the OCR engine, language models and dictionaries…	認識エンジン、言語モデル、辞書を確認中…
+正在校验引擎和语言模型的 SHA-256…	正在驗證引擎和語言模型的 SHA-256…	Verifying the SHA-256 checksums of the engine and models…	エンジンと言語モデルの SHA-256 を検証中…
+文件校验通过，正在用内置样图试读…	檔案驗證通過，正在試讀內建範例圖片…	Files verified. Reading a built-in test image…	ファイルの検証に成功しました。内蔵のサンプル画像を読み取り中…
+样图识别成功，引擎可以正常运行。	成功辨識範例圖片，引擎運作正常。	Test image read successfully. The OCR engine works.	サンプル画像を認識できました。エンジンは正常です。
+组件文件未变更，沿用已通过的校验和样图试读。	元件檔案未變更，沿用先前的驗證及試讀結果。	Files are unchanged. Reused the previous checksum and sample test results.	ファイルに変更はありません。前回の検証と試読の結果を使用しました。
+组件正常，本次无需修复。	元件運作正常，本次無需修復。	All components passed. No repairs were needed.	すべて正常です。修復は不要でした。
+组件文件缺失或无法读取：{0}	元件檔案遺失或無法讀取：{0}	Missing or unreadable component file: {0}	コンポーネントファイルがないか、読み取れません：{0}
+已改用本机通过检查的组件。	已改用這台電腦上通過檢查的元件。	Switched to a verified copy already on this computer.	この PC 上の検証済みのコピーに切り替えました。
+发现损坏或无法运行的组件，继续查找可用副本。	發現損毀或無法執行的元件，繼續尋找可用副本。	A component failed verification. Looking for another local copy.	検証に失敗したため、この PC 上の別のコピーを確認します。
+没有可用的本机组件，正在下载并校验官方修复包…	本機查無可用元件，正在下載並驗證官方修復套件…	No usable local copy. Downloading and verifying the repair package…	使用できるコピーがありません。修復パッケージをダウンロードして検証中…
+修复包已解压，正在检查新副本。	修復套件已解壓縮，正在檢查新副本。	Repair package extracted. Checking the new files.	修復パッケージを展開しました。新しいファイルを確認中です。
+已恢复引擎、语言模型和字典，并启用了新副本。	已還原引擎、語言模型和字典，並啟用新副本。	Restored the engine, language models and dictionaries. The new copy is active.	エンジン、言語モデル、辞書を復元しました。新しいコピーを使用します。
+修复未完成。请检查网络和磁盘空间后重试，或运行完整安装包。	修復未完成。請檢查網路與磁碟空間後重試，或執行完整安裝程式。	Repair did not finish. Check your network and free disk space, then retry or run the full installer.	修復できませんでした。接続と空き容量を確認して再試行するか、完全版インストーラーを実行してください。
+文字识别已就绪。	文字辨識已就緒。	Text recognition is ready.	文字認識の準備ができました。
+文字识别已就绪。现在可以框选图片里的文字了。	文字辨識已就緒。現在可以框選圖片中的文字。	OCR is ready. Select an area to recognize text.	OCR の準備ができました。文字を含む範囲を選んでください。
+截图已保存。	截圖已儲存。	Screenshot saved.	スクリーンショットを保存しました。
+识别文字已复制。	辨識出的文字已複製。	Recognized text copied.	認識した文字をコピーしました。
+剪贴板正忙，文字未复制。	剪貼簿忙碌中，文字尚未複製。	The clipboard is busy. Text could not be copied.	クリップボードが使用中のため、文字をコピーできませんでした。
+更新设置已保存。	更新設定已儲存。	Update settings saved.	更新設定を保存しました。
+换了更新仓库，请先保存设置，再检查更新。	更新儲存庫已變更，請先儲存設定，再檢查更新。	Save the new repository before checking for updates.	更新元の変更を保存してから、更新を確認してください。
+更新已就绪。关闭设置、翻译和识别结果窗口后会自动安装。	更新已就緒。關閉設定、翻譯和辨識結果視窗後會自動安裝。	Update ready. Close Settings and any result windows to install it.	更新の準備ができました。設定と結果ウィンドウを閉じるとインストールします。
+正在检查 GitHub Releases…	正在檢查 GitHub Releases…	Checking GitHub Releases…	GitHub Releases を確認中…
+正在安装已校验的更新，完成后将自动重新启动。	正在安裝已驗證的更新，完成後會自動重新啟動。	Installing the verified update. SnipText will restart when finished.	検証済みの更新をインストール中です。完了時に自動で再起動します。
+更新设置已更改。	更新設定已變更。	Update settings have changed.	更新設定が変更されました。
+已是最新正式版。	已是最新正式版。	You have the latest stable version.	最新の正式版です。
+{0} 版已校验。关闭设置、翻译和识别结果窗口后会自动安装。	已驗證 {0} 版。關閉設定與結果視窗後會自動安裝。	Version {0} verified. Close Settings and any result windows to install.	バージョン {0} を検証しました。設定と結果ウィンドウを閉じるとインストールします。
+从受信任仓库下载正式版本，安装前校验 SHA-256。	從信任的儲存庫下載正式版本，安裝前驗證 SHA-256。	Stable releases are verified with SHA-256 before installation.	正式リリースの SHA-256 を検証してからインストールします。
+截图工具条	截圖工具列	Capture toolbar	キャプチャーツールバー
+✓ 完成	✓ 完成	✓ Copy	✓ コピー
+× 取消	× 取消	× Cancel	× 取消
+保存	儲存	Save	保存
+提取文字	擷取文字	OCR	文字認識
+翻译	翻譯	Translate	翻訳
+点击起点和终点，或按住拖动框选。Esc 取消	點選起點和終點，或按住拖曳選取。Esc 取消	Click two corners or drag to select. Esc cancels.	対角の2点をクリックするか、ドラッグで範囲を指定します。Esc でキャンセル
+保存截图	儲存截圖	Save screenshot	スクリーンショットを保存
+截图	截圖	Capture	キャプチャー
+PNG 图片 (*.png)	PNG 圖片 (*.png)	PNG image (*.png)	PNG 画像 (*.png)
+选择截图保存目录	選擇截圖儲存資料夾	Choose a screenshot folder	スクリーンショットの保存先を選択
+SnipText 加密配置备份 (*.snipconfig)	SnipText 加密設定備份 (*.snipconfig)	SnipText encrypted backup (*.snipconfig)	SnipText 暗号化バックアップ (*.snipconfig)
+导出加密配置	匯出加密設定	Export encrypted settings	設定を暗号化して書き出す
+导入加密配置	匯入加密設定	Import encrypted settings	暗号化設定を読み込む
+SnipText-配置备份.snipconfig	SnipText-設定備份.snipconfig	SnipText-backup.snipconfig	SnipText-設定バックアップ.snipconfig
+无法找到系统下载文件夹，请在设置中指定截图保存目录。	找不到系統下載資料夾，請在設定中指定截圖儲存資料夾。	Cannot find Downloads. Choose a screenshot folder in Settings.	ダウンロードフォルダーが見つかりません。設定で保存先を選んでください。
+无法打开文件选择窗口，请稍后再试。	無法開啟檔案選擇視窗，請稍後再試。	Could not open the file picker. Try again shortly.	ファイル選択画面を開けません。しばらくしてから再試行してください。
+无法打开截图保存目录，请在设置中重新选择。	無法開啟截圖儲存資料夾，請在設定中重新選擇。	Could not open the screenshot folder. Choose another folder in Settings.	保存先を開けません。設定で別のフォルダーを選んでください。
+无法读取所选位置，请重新选择。	無法讀取所選位置，請重新選擇。	Could not read the selected location. Choose another.	選択した場所を読み取れません。別の場所を選んでください。
+请选择一个文件夹来保存截图。	請選擇儲存截圖的資料夾。	Choose a folder for the screenshot.	スクリーンショットを保存するフォルダーを選んでください。
+这个文件夹无法写入，请换一个位置保存。	無法寫入這個資料夾，請選擇其他位置。	This folder is not writable. Choose another location.	このフォルダーには書き込めません。別の場所を選んでください。
+图片没能保存。请检查磁盘空间，或换一个文件名再试。	無法儲存圖片。請檢查磁碟空間，或更換檔名再試。	Could not save the image. Check free disk space or try a different filename.	画像を保存できません。空き容量を確認するか、別のファイル名で試してください。
+无法创建截图界面	無法建立截圖介面	Could not create the capture interface	キャプチャー画面を作成できません
+无法创建截图遮罩	無法建立截圖遮罩	Could not create the selection overlay	選択範囲のオーバーレイを作成できません
+无法设置截图遮罩透明度	無法設定截圖遮罩透明度	Could not set the overlay opacity	オーバーレイの透明度を設定できません
+无法重置截图遮罩	無法重設截圖遮罩	Could not reset the selection overlay	オーバーレイをリセットできません
+无法显示截图选区，请重新框选。	無法顯示截圖選取範圍，請重新選取。	Cannot display the selection. Select the area again.	選択範囲を表示できません。もう一度選択してください。
+请至少选择一个截图工具条按钮。	請至少選擇一個截圖工具列按鈕。	Select at least one capture toolbar button.	ツールバーボタンを1つ以上選んでください。
+无法确定工具条位置	無法判斷工具列位置	Could not position the toolbar	ツールバーを配置できません
+无法创建截图工具条	無法建立截圖工具列	Could not create the capture toolbar	キャプチャーツールバーを作成できません
+无法创建截图按钮	無法建立截圖按鈕	Could not create a capture button	キャプチャーボタンを作成できません
+无法截取屏幕：{0}	無法擷取螢幕：{0}	Could not capture the screen: {0}	画面をキャプチャーできません：{0}
+显示器宽度无效	顯示器寬度無效	Invalid monitor width	モニターの幅が無効です
+显示器高度无效	顯示器高度無效	Invalid monitor height	モニターの高さが無効です
+显示器配置已变化，请重新截图	顯示器設定已變更，請重新截圖	The display configuration changed. Capture again.	ディスプレイの構成が変わりました。もう一度キャプチャーしてください。
+显示器 {0} HDR 截图失败：{1}	顯示器 {0} 的 HDR 截圖失敗：{1}	HDR capture failed on {0}: {1}	モニター {0} の HDR キャプチャーに失敗しました：{1}
+单屏像素数超出 GDI 截图库的上限	單一螢幕的像素數超過 GDI 的擷取上限	This display exceeds the GDI capture size limit.	この画面は GDI のキャプチャーサイズ上限を超えています。
+截图期间显示器分辨率已变化，请重新截图	截圖期間顯示器解析度已變更，請重新截圖	The resolution changed during capture. Capture again.	キャプチャー中に解像度が変わりました。もう一度お試しください。
+截图尺寸无效	截圖尺寸無效	Invalid capture dimensions	キャプチャーのサイズが無効です
+内存不足，无法创建选区图片	記憶體不足，無法建立選取範圍圖片	Insufficient memory for the selected image	選択範囲の画像を作成するメモリが不足しています
+未检测到显示器	未偵測到顯示器	No displays detected	ディスプレイが見つかりません
+无法注册框选窗口	無法註冊框選視窗	Could not register the selection window	範囲選択ウィンドウを登録できません
+无法创建框选窗口	無法建立框選視窗	Could not create the selection window	範囲選択ウィンドウを作成できません
+截图消息循环失败	截圖訊息迴圈失敗	The capture window stopped responding	キャプチャーウィンドウが応答しません
+剪贴板内存不足	剪貼簿記憶體不足	Insufficient clipboard memory	クリップボード用のメモリが不足しています
+无法锁定剪贴板内存	無法鎖定剪貼簿記憶體	Could not lock clipboard memory	クリップボードのメモリをロックできません
+无法创建剪贴板窗口	無法建立剪貼簿視窗	Could not create the clipboard window	クリップボードウィンドウを作成できません
+剪贴板正在被其他程序占用	剪貼簿正被其他程式使用	Another application is using the clipboard	別のアプリがクリップボードを使用中です
+写入剪贴板失败	無法寫入剪貼簿	Could not write to the clipboard	クリップボードに書き込めません
+截图像素长度与尺寸不一致	截圖像素數與尺寸不符	The pixel data does not match the capture dimensions	画像のピクセル数がサイズと一致しません
+截图过大	截圖過大	Screenshot is too large	スクリーンショットが大きすぎます
+找不到显示器对应的 DXGI 输出，请检查连接或重新截图	找不到顯示器的 DXGI 輸出，請檢查連線或重新截圖	The display's DXGI output is unavailable. Check its connection and retry.	ディスプレイの DXGI 出力が見つかりません。接続を確認してください。
+无法读取 {0} 的 HDR 参考白亮度，请检查显示设置后重试	無法讀取 {0} 的 HDR 參考白亮度，請檢查顯示設定後重試	Could not read HDR reference white for {0}. Check display settings and retry.	{0} の HDR 基準白輝度を取得できません。ディスプレイ設定を確認してください。
+无法确认显示器 {0} 的颜色模式：{1}	無法確認顯示器 {0} 的色彩模式：{1}	Could not determine color mode on {0}: {1}	モニター {0} のカラーモードを確認できません：{1}
+显示器 {0} 缺少高级颜色参考白亮度（DXGI 模式 {1}）	顯示器 {0} 缺少進階色彩參考白亮度（DXGI 模式 {1}）	Display {0} did not provide its reference white (DXGI mode {1}).	モニター {0} の基準白輝度がありません（DXGI モード {1}）。
+HDR 捕获线程意外退出	HDR 擷取執行緒意外結束	HDR capture stopped unexpectedly	HDR キャプチャーが予期せず終了しました
+Windows Graphics Capture 不可用	Windows Graphics Capture 無法使用	Windows Graphics Capture is unavailable	Windows Graphics Capture を利用できません
+无法创建设备	無法建立裝置	Could not create a graphics device	グラフィックスデバイスを作成できません
+显示器尺寸已改变，请重新截图	顯示器尺寸已變更，請重新截圖	The monitor size changed. Capture again.	モニターのサイズが変わりました。再度キャプチャーしてください。
+等待 HDR 首帧超时（3 秒）	等待 HDR 第一個影格逾時（3 秒）	Timed out waiting for the first HDR frame (3 seconds).	HDR の最初のフレームが3秒以内に届きませんでした。
+捕获期间屏幕分辨率已变化	擷取期間螢幕解析度已變更	The display resolution changed during capture.	キャプチャー中に画面の解像度が変わりました。
+系统未返回预期尺寸的 scRGB 浮点纹理	系統未傳回預期尺寸的 scRGB 浮點紋理	The system returned an unexpected scRGB texture size.	scRGB テクスチャのサイズが想定と異なります。
+无法分配 HDR 回读纹理	無法配置 HDR 回讀紋理	Could not allocate an HDR readback texture	HDR 読み戻し用テクスチャを確保できません
+HDR 纹理回读超时（2 秒）	HDR 紋理回讀逾時（2 秒）	HDR texture readback timed out (2 seconds).	HDR テクスチャを2秒以内に読み取れませんでした。
+HDR 行宽无效	HDR 列寬無效	Invalid HDR row width	HDR の行幅が無効です
+浮点纹理行距无效	浮點紋理列距無效	Invalid texture row pitch	テクスチャの行ピッチが無効です
+内存不足，无法转换 HDR 图片	記憶體不足，無法轉換 HDR 圖片	Insufficient memory to convert the HDR image	HDR 画像の変換に必要なメモリが不足しています

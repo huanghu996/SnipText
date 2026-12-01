@@ -146,9 +146,12 @@ pub fn validate_services(services: &[OnlineService]) -> Result<(), String> {
         if service.model.trim().is_empty() || service.model.chars().any(char::is_control) {
             return Err(format!("请填写「{}」的模型名称。", service.name));
         }
-        service
-            .completions_url()
-            .map_err(|reason| format!("「{}」{reason}", service.name))?;
+        service.completions_url().map_err(|reason| {
+            crate::i18n::format(
+                "服务「{0}」：{1}",
+                &[&service.name, &crate::i18n::message(&reason)],
+            )
+        })?;
     }
     Ok(())
 }
@@ -226,7 +229,10 @@ fn persist(
         return if restored {
             Err(error)
         } else {
-            Err(format!("{error} 请在翻译设置中重新核对密钥。"))
+            Err(crate::i18n::format(
+                "{0} 请在翻译设置中重新核对密钥。",
+                &[&crate::i18n::message(&error)],
+            ))
         };
     }
     Ok(())

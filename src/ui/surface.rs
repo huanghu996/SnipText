@@ -3,6 +3,7 @@ use super::{SettingsPage, SETTINGS_NAVIGATION};
 use std::{
     cell::{Cell, RefCell},
     mem, ptr,
+    sync::{atomic::AtomicBool, Arc},
 };
 use windows_sys::Win32::{
     Foundation::*,
@@ -27,6 +28,7 @@ pub(super) struct Surface {
     pub loading_service: Cell<bool>,
     pub key_edited: Cell<bool>,
     pub http_consent: RefCell<Option<String>>,
+    pub service_test: RefCell<Option<Arc<AtomicBool>>>,
     pub children: RefCell<Vec<Child>>,
 }
 
@@ -38,6 +40,7 @@ impl Surface {
             loading_service: Cell::new(false),
             key_edited: Cell::new(false),
             http_consent: RefCell::new(None),
+            service_test: RefCell::new(None),
             children: RefCell::new(Vec::new()),
         }
     }
@@ -106,6 +109,9 @@ unsafe extern "system" fn settings_surface_proc(
     data: usize,
 ) -> LRESULT {
     let surface = &*(data as *const Surface);
+    if super::hotkey_recorder::handle_message(hwnd, message, w, l) {
+        return 0;
+    }
     match message {
         WM_COMMAND if (w >> 16) as u32 == EN_CHANGE => {
             super::services::edit_changed(hwnd, w & 0xffff, surface);

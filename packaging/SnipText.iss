@@ -27,8 +27,12 @@ AppMutex=Local\SnipText.Instance.1
 SetupLogging=yes
 
 [Languages]
+; Chinese translation sources: https://jrsoftware.org/inno-setup/translations
+; Japanese and English are supplied with the Inno Setup compiler.
 Name: "zhcn"; MessagesFile: "compiler:Default.isl,ChineseSimplified.isl"
+Name: "zhtw"; MessagesFile: "compiler:Default.isl,ChineseTraditional.isl"
 Name: "en"; MessagesFile: "compiler:Default.isl"
+Name: "ja"; MessagesFile: "compiler:Languages\Japanese.isl"
 
 [Files]
 Source: "{#DistDirectory}\SnipText.exe"; DestDir: "{app}"; Flags: ignoreversion

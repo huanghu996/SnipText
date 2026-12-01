@@ -75,7 +75,13 @@ fn px(value: i32, dpi: u32) -> i32 {
     ((i64::from(value) * i64::from(dpi.clamp(48, 768)) + 48) / 96) as i32
 }
 
-fn localize_message_face(face: &mut [u16; 32]) {
+fn localize_message_face(face: &mut [u16; 32], language: &str) {
+    let preferred = match language {
+        "zh-Hans" => "Microsoft YaHei UI",
+        "zh-Hant" => "Microsoft JhengHei UI",
+        "ja" => "Yu Gothic UI",
+        _ => return,
+    };
     let end = face
         .iter()
         .position(|&unit| unit == 0)
@@ -96,7 +102,7 @@ fn localize_message_face(face: &mut [u16; 32]) {
         .any(|default| name.eq_ignore_ascii_case(default))
     {
         face.fill(0);
-        for (dest, unit) in face.iter_mut().zip("Microsoft YaHei UI".encode_utf16()) {
+        for (dest, unit) in face.iter_mut().zip(preferred.encode_utf16()) {
             *dest = unit;
         }
     }
@@ -132,7 +138,7 @@ impl Appearance {
                 );
             }
             let mut base = metrics.lfMessageFont;
-            localize_message_face(&mut base.lfFaceName);
+            localize_message_face(&mut base.lfFaceName, crate::i18n::language());
             let fonts = [(14, 0, false), (23, 8, true), (15, 1, true), (22, 7, true)].map(
                 |(minimum, extra, bold)| {
                     let mut font = base;
@@ -358,14 +364,17 @@ mod tests {
             }
             units
         }
-        for (chosen, expected) in [
-            ("Segoe UI", "Microsoft YaHei UI"),
-            ("MS Shell Dlg 2", "Microsoft YaHei UI"),
-            ("Atkinson Hyperlegible", "Atkinson Hyperlegible"),
-            ("微软雅黑", "微软雅黑"),
+        for (chosen, language, expected) in [
+            ("Segoe UI", "zh-Hans", "Microsoft YaHei UI"),
+            ("MS Shell Dlg 2", "zh-Hans", "Microsoft YaHei UI"),
+            ("Segoe UI", "zh-Hant", "Microsoft JhengHei UI"),
+            ("Segoe UI", "ja", "Yu Gothic UI"),
+            ("Segoe UI", "en", "Segoe UI"),
+            ("Atkinson Hyperlegible", "ja", "Atkinson Hyperlegible"),
+            ("微软雅黑", "zh-Hans", "微软雅黑"),
         ] {
             let mut font = face(chosen);
-            localize_message_face(&mut font);
+            localize_message_face(&mut font, language);
             assert_eq!(font, face(expected));
         }
     }

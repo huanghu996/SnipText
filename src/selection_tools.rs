@@ -265,7 +265,7 @@ impl Toolbar {
             let hwnd = CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 name,
-                w!("截图工具条"),
+                crate::config::wide(crate::i18n::tr("截图工具条")).as_ptr(),
                 WS_POPUP | WS_CLIPCHILDREN,
                 panel.0,
                 panel.1,
@@ -300,7 +300,10 @@ impl Toolbar {
                 let index = i as i32;
                 let x = layout.pad + (index % layout.cols) * (layout.button_w + layout.gap);
                 let y = layout.pad + (index / layout.cols) * (layout.button_h + layout.gap);
-                let title: Vec<u16> = label.encode_utf16().chain(Some(0)).collect();
+                let title: Vec<u16> = crate::i18n::tr(label)
+                    .encode_utf16()
+                    .chain(Some(0))
+                    .collect();
                 let button = CreateWindowExW(
                     0,
                     w!("BUTTON"),

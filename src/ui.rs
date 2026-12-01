@@ -1,12 +1,18 @@
-use crate::config::{wide, Config, ACTIONS, LANGUAGES};
+use crate::config::{wide, Config, OnlineService, ACTIONS, LANGUAGES};
+use crate::i18n::{message, tr, PREFERENCES};
 use crate::save_image;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::{cell::Cell, collections::HashMap, mem, os::windows::ffi::OsStrExt, path::PathBuf, ptr};
 mod appearance;
+mod hotkey_recorder;
 mod services;
 mod surface;
 use appearance::TextRole;
 use services::ServiceEditor;
-pub use services::{MOVE_SERVICE_DOWN, SERVICE_LIST};
+pub use services::{MOVE_SERVICE_DOWN, SERVICE_LIST, TEST_SERVICE};
 use surface::{Child, Surface};
 use windows_sys::Win32::System::SystemServices::SS_NOPREFIX;
 use windows_sys::Win32::{
@@ -45,8 +51,8 @@ pub fn error(message: &str) {
     unsafe {
         MessageBoxW(
             ptr::null_mut(),
-            wide(message).as_ptr(),
-            wide("截图翻译助手").as_ptr(),
+            wide(&crate::i18n::message(message)).as_ptr(),
+            wide(tr("截图翻译助手")).as_ptr(),
             MB_OK | MB_ICONWARNING | MB_SETFOREGROUND,
         );
     }
@@ -55,6 +61,9 @@ pub fn set_text(hwnd: HWND, text: &str) {
     unsafe {
         SetWindowTextW(hwnd, wide(text).as_ptr());
     }
+}
+pub fn set_message(hwnd: HWND, text: &str) {
+    set_text(hwnd, &message(text));
 }
 fn get_text(hwnd: HWND) -> String {
     unsafe {
@@ -157,11 +166,11 @@ pub unsafe fn tray(hwnd: HWND, icon: HICON, op: u32, info: Option<&str>) -> bool
     n.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     n.uCallbackMessage = TRAY_MSG;
     n.hIcon = icon;
-    n.szTip = fixed("截图翻译助手 · 右键打开菜单");
+    n.szTip = fixed(tr("截图翻译助手 · 右键打开菜单"));
     if let Some(text) = info {
         n.uFlags |= NIF_INFO;
-        n.szInfoTitle = fixed("截图翻译助手");
-        n.szInfo = fixed(text);
+        n.szInfoTitle = fixed(tr("截图翻译助手"));
+        n.szInfo = fixed(&message(text));
         n.dwInfoFlags = NIIF_INFO;
     }
     Shell_NotifyIconW(op, &n) != 0
@@ -180,7 +189,7 @@ pub unsafe fn menu(hwnd: HWND, cfg: &Config, checking_ocr: bool) -> usize {
         return 0;
     }
     for (i, action) in ACTIONS.iter().enumerate() {
-        let text = format!("{}\t{}", action, cfg.keys[i]);
+        let text = format!("{}\t{}", tr(action), cfg.keys[i]);
         AppendMenuW(menu, MF_STRING, MENU_ACTION + i, wide(&text).as_ptr());
     }
     for (i, (id, name)) in LANGUAGES.iter().enumerate() {
@@ -188,20 +197,30 @@ pub unsafe fn menu(hwnd: HWND, cfg: &Config, checking_ocr: bool) -> usize {
             langs,
             MF_STRING | if *id == cfg.language { MF_CHECKED } else { 0 },
             MENU_LANG + i,
-            wide(name).as_ptr(),
+            wide(tr(name)).as_ptr(),
         );
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
-    AppendMenuW(menu, MF_POPUP, langs as usize, wide("识别语言").as_ptr());
+    AppendMenuW(
+        menu,
+        MF_POPUP,
+        langs as usize,
+        wide(tr("识别语言")).as_ptr(),
+    );
     let (flags, label) = if checking_ocr {
         (MF_GRAYED, "正在检查文字识别…")
     } else {
         (MF_STRING, "检查并修复文字识别")
     };
-    AppendMenuW(menu, flags, MENU_REPAIR_OCR, wide(label).as_ptr());
-    AppendMenuW(menu, MF_STRING, MENU_SETTINGS, wide("设置…").as_ptr());
-    AppendMenuW(menu, MF_STRING, MENU_UPDATES, wide("关于与更新…").as_ptr());
-    AppendMenuW(menu, MF_STRING, MENU_EXIT, wide("退出").as_ptr());
+    AppendMenuW(menu, flags, MENU_REPAIR_OCR, wide(tr(label)).as_ptr());
+    AppendMenuW(menu, MF_STRING, MENU_SETTINGS, wide(tr("设置…")).as_ptr());
+    AppendMenuW(
+        menu,
+        MF_STRING,
+        MENU_UPDATES,
+        wide(tr("关于与更新…")).as_ptr(),
+    );
+    AppendMenuW(menu, MF_STRING, MENU_EXIT, wide(tr("退出")).as_ptr());
     let mut pt: POINT = mem::zeroed();
     GetCursorPos(&mut pt);
     SetForegroundWindow(hwnd);
@@ -229,7 +248,7 @@ pub struct Form {
 impl Form {
     unsafe fn new(title: &str, width: i32, height: i32) -> Result<Self, String> {
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
-        let hwnd = window(title, style, WS_EX_CONTROLPARENT, 200, 200)?;
+        let hwnd = window(tr(title), style, WS_EX_CONTROLPARENT, 200, 200)?;
         let mut form = Self {
             hwnd,
             surface: Box::new(Surface::new()),
@@ -313,7 +332,12 @@ impl Form {
         let child = CreateWindowExW(
             ex,
             wide(class).as_ptr(),
-            wide(text).as_ptr(),
+            wide(if matches!(class, "BUTTON" | "STATIC") {
+                tr(text)
+            } else {
+                text
+            })
+            .as_ptr(),
             WS_CHILD
                 | if self.building_page.get().is_none() {
                     WS_VISIBLE
@@ -389,12 +413,22 @@ impl Form {
 }
 impl Drop for Form {
     fn drop(&mut self) {
+        if let Some(token) = self.surface.service_test.take() {
+            token.store(true, Ordering::Release);
+        }
         unsafe {
             DestroyWindow(self.hwnd);
         }
     }
 }
 const MODES: [&str; 2] = ["按列表顺序翻译", "仅用本地英译中"];
+
+fn preference_index(code: &str) -> usize {
+    PREFERENCES
+        .iter()
+        .position(|&(id, _)| id == code)
+        .unwrap_or(0)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsPage {
@@ -403,28 +437,31 @@ pub enum SettingsPage {
     Translation,
     Startup,
     Migration,
+    General,
     About,
 }
 
 impl SettingsPage {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Capture,
         Self::Ocr,
         Self::Translation,
         Self::Startup,
         Self::Migration,
+        Self::General,
         Self::About,
     ];
 
     fn title(self) -> &'static str {
-        match self {
+        tr(match self {
             Self::Capture => "截图",
             Self::Ocr => "文字识别",
             Self::Translation => "翻译",
             Self::Startup => "启动",
             Self::Migration => "配置迁移",
+            Self::General => "通用",
             Self::About => "关于我们",
-        }
+        })
     }
 }
 
@@ -440,9 +477,11 @@ pub struct Settings {
     directory_path: HWND,
     reset_directory: HWND,
     language: HWND,
+    ui_language: HWND,
     mode: HWND,
     services: ServiceEditor,
     ocr_status: HWND,
+    ocr_report: HWND,
     repair: HWND,
     repo: HWND,
     startup: HWND,
@@ -464,7 +503,7 @@ impl Settings {
     }
 
     pub fn set_startup_status(&self, message: &str, repair_available: bool) {
-        set_text(self.startup_status, message);
+        set_message(self.startup_status, message);
         enable(self.repair_startup, repair_available);
     }
 
@@ -498,6 +537,7 @@ impl Settings {
             .position(|(id, _)| *id == cfg.language)
             .unwrap_or(0);
         set_sel(self.language, language);
+        set_sel(self.ui_language, preference_index(&cfg.ui_language));
         set_sel(self.mode, cfg.offline as usize);
         set_checked(self.startup, cfg.autostart);
         set_checked(self.auto, cfg.auto_update);
@@ -510,7 +550,7 @@ impl Settings {
         );
         if self.page == Some(SettingsPage::Translation) {
             if let Err(error) = self.services.read_selection(&self.form.surface) {
-                set_text(self.feedback, &error);
+                set_message(self.feedback, &error);
             }
         }
     }
@@ -557,6 +597,10 @@ impl Settings {
         if self.page == Some(page) {
             return;
         }
+        hotkey_recorder::cancel(self.form.hwnd);
+        if self.page == Some(SettingsPage::Translation) {
+            self.services.invalidate_test(&self.form.surface);
+        }
         unsafe {
             let focus = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus();
             let children = self.form.surface.children.borrow();
@@ -580,7 +624,7 @@ impl Settings {
         }
         if page == SettingsPage::Translation {
             if let Err(error) = self.services.read_selection(&self.form.surface) {
-                set_text(self.feedback, &error);
+                set_message(self.feedback, &error);
             }
         }
         self.page = Some(page);
@@ -601,12 +645,25 @@ impl Settings {
         } else {
             status
         };
-        set_text(self.ocr_status, text);
+        set_message(self.ocr_status, text);
         enable(self.repair, !checking);
     }
 
+    pub fn set_ocr_report(&self, lines: &[String]) {
+        let report = if lines.is_empty() {
+            tr("点击“检查并修复”可查看检查进度和结果。").to_owned()
+        } else {
+            lines
+                .iter()
+                .map(|line| message(line))
+                .collect::<Vec<_>>()
+                .join("\r\n")
+        };
+        set_text(self.ocr_report, &report);
+    }
+
     pub fn set_update_status(&self, status: &str, checking: bool) {
-        set_text(self.update_status, status);
+        set_message(self.update_status, status);
         enable(self.check, !checking);
     }
 
@@ -625,7 +682,7 @@ impl Settings {
             .or(self.default_directory.as_ref());
         match directory {
             Some(path) => set_text(self.directory_path, &path.to_string_lossy()),
-            None => set_text(self.directory_path, "找不到系统下载文件夹，请选择文件夹。"),
+            None => set_message(self.directory_path, "找不到系统下载文件夹，请选择文件夹。"),
         }
         enable(self.reset_directory, self.screenshot_directory.is_some());
     }
@@ -654,6 +711,19 @@ impl Settings {
         }
         self.services.command(id, &self.form.surface)
     }
+
+    pub fn begin_service_test(&mut self) -> Option<(Arc<AtomicBool>, OnlineService, String)> {
+        if self.page != Some(SettingsPage::Translation) {
+            return None;
+        }
+        self.services.begin_test(&self.form.surface)
+    }
+
+    pub fn finish_service_test(&mut self, token: &Arc<AtomicBool>, result: Result<(), String>) {
+        if self.page == Some(SettingsPage::Translation) {
+            self.services.finish_test(&self.form.surface, token, result);
+        }
+    }
     pub unsafe fn new(cfg: &Config, feedback: &str) -> Result<Self, String> {
         let form = Form::new("截图翻译助手 · 设置", 700, SETTINGS_FOOTER_TOP + 58)?;
         form.title("设置", [26, 26, 140, 43], TextRole::Sidebar);
@@ -663,7 +733,7 @@ impl Settings {
             SETTINGS_NAVIGATION,
             WS_TABSTOP
                 | (LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT) as u32,
-            [14, 82, 148, 270],
+            [14, 82, 148, 320],
             0,
         );
         if navigation.is_null() {
@@ -677,16 +747,18 @@ impl Settings {
                 wide(page.title()).as_ptr() as isize,
             );
         }
-        let heading = form.title("", [208, 23, 185, 45], TextRole::Heading);
+        let heading = form.title("", [208, 23, 198, 45], TextRole::Heading);
         let hotkey = |page: SettingsPage, text: &str, index: usize| {
             form.building_page.set(Some(page));
             form.label(text, [208, 88, 175, 24]);
-            form.edit(
+            let field = form.edit(
                 &cfg.keys[index],
                 210 + index,
-                [385, 82, 283, 30],
+                [385, 82, 184, 30],
                 ES_AUTOHSCROLL as u32,
-            )
+            );
+            form.button("录制", 527 + index, [578, 82, 90, 30]);
+            field
         };
 
         let capture_key = hotkey(SettingsPage::Capture, "截图快捷键", 0);
@@ -710,22 +782,34 @@ impl Settings {
             form.checkbox(
                 titles[i],
                 240 + i,
-                [208 + i as i32 * 92, 321, 90, 28],
+                [
+                    208 + (i % 3) as i32 * 154,
+                    321 + (i / 3) as i32 * 34,
+                    150,
+                    28,
+                ],
                 cfg.toolbar_buttons[i],
             )
         });
 
         let ocr_key = hotkey(SettingsPage::Ocr, "识别并复制快捷键", 1);
         form.label("识别语言", [208, 145, 175, 24]);
-        let names = LANGUAGES.map(|(_, name)| name);
+        let names = LANGUAGES.map(|(_, name)| tr(name));
         let i = LANGUAGES
             .iter()
             .position(|(id, _)| *id == cfg.language)
             .unwrap_or(0);
         let language = form.combo(213, &names, i, [385, 138, 283, 220]);
-        form.title("识别组件", [208, 210, 460, 26], TextRole::Section);
-        let ocr_status = form.label("", [208, 248, 460, 58]);
-        let repair = form.button("检查并修复", MENU_REPAIR_OCR, [208, 317, 132, 31]);
+        form.title("识别组件", [208, 193, 460, 26], TextRole::Section);
+        let ocr_status = form.label("", [208, 229, 460, 44]);
+        let repair = form.button("检查并修复", MENU_REPAIR_OCR, [208, 278, 145, 31]);
+        form.title("检查记录", [208, 325, 460, 24], TextRole::Section);
+        let ocr_report = form.edit(
+            tr("点击“检查并修复”可查看检查进度和结果。"),
+            256,
+            [208, 355, 460, 99],
+            (ES_READONLY | ES_MULTILINE | ES_AUTOVSCROLL) as u32 | WS_VSCROLL,
+        );
 
         form.building_page.set(Some(SettingsPage::Translation));
         form.label("截图翻译快捷键", [208, 73, 195, 22]);
@@ -733,10 +817,16 @@ impl Settings {
         let translate_key = form.edit(
             &cfg.keys[2],
             212,
-            [208, 100, 195, 29],
+            [208, 100, 126, 29],
             ES_AUTOHSCROLL as u32,
         );
-        let mode = form.combo(214, &MODES, cfg.offline as usize, [427, 100, 241, 110]);
+        form.button("录制", 529, [340, 100, 75, 29]);
+        let mode = form.combo(
+            214,
+            &MODES.map(tr),
+            cfg.offline as usize,
+            [427, 100, 241, 110],
+        );
         let services = ServiceEditor::new(&form, &cfg.online_services, cfg.local_position());
         form.building_page.set(Some(SettingsPage::Startup));
         let startup = form.checkbox(
@@ -777,13 +867,31 @@ impl Settings {
             [208, 329, 460, 43],
         );
 
+        form.building_page.set(Some(SettingsPage::General));
+        form.title("界面语言", [208, 83, 460, 27], TextRole::Section);
+        let options: Vec<_> = PREFERENCES
+            .iter()
+            .map(|&(code, label)| if code == "system" { tr(label) } else { label })
+            .collect();
+        let ui_language = form.combo(
+            255,
+            &options,
+            preference_index(&cfg.ui_language),
+            [208, 124, 364, 220],
+        );
+        form.label(
+            "保存后，设置和托盘菜单会使用所选语言。",
+            [208, 180, 460, 52],
+        );
+
         form.building_page.set(Some(SettingsPage::About));
         form.label(
             &format!(
-                "SnipText {}    ·    作者 huanghu996",
-                env!("CARGO_PKG_VERSION")
+                "SnipText {} · {} huanghu996",
+                env!("CARGO_PKG_VERSION"),
+                tr("作者")
             ),
-            [406, 35, 262, 26],
+            [412, 35, 256, 26],
         );
         form.button("作者 GitHub 主页", OPEN_AUTHOR, [208, 76, 158, 30]);
         form.button("SnipText 项目仓库", OPEN_PROJECT, [378, 76, 174, 30]);
@@ -812,19 +920,26 @@ impl Settings {
         );
         form.title("开源组件", [208, 280, 218, 26], TextRole::Section);
         form.button("第三方许可", OPEN_LICENSES, [542, 274, 126, 30]);
-        form.edit(concat!(
-            "截图与界面　XCap 采集屏幕，windows-rs 调用系统接口。\r\n",
-            "文字识别　RapidOCR-json 运行 PaddleOCR 模型，ONNX Runtime 推理，OpenCV 处理图像。\r\n",
-            "本地翻译　Argos 分发 OPUS-MT 英中模型，CTranslate2 推理，SentencePiece 分词，pySBD 分句。\r\n",
-            "配置备份　ring 加密并验证配置备份。"),
-            249, [208, 311, 460, 127], (ES_READONLY | ES_MULTILINE | ES_AUTOVSCROLL) as u32 | WS_VSCROLL);
+        let components = [
+            "截图与界面　XCap 采集屏幕，windows-rs 调用系统接口。",
+            "文字识别　RapidOCR-json 运行 PaddleOCR 模型，ONNX Runtime 推理，OpenCV 处理图像。",
+            "本地翻译　Argos 分发 OPUS-MT 英中模型，CTranslate2 推理，SentencePiece 分词，pySBD 分句。",
+            "配置备份　ring 加密并验证配置备份。"
+        ].map(tr).join("\r\n");
+        form.edit(
+            &components,
+            249,
+            [208, 311, 460, 127],
+            (ES_READONLY | ES_MULTILINE | ES_AUTOVSCROLL) as u32 | WS_VSCROLL,
+        );
         form.label(
             "THIRD-PARTY-NOTICES.txt · ocr/licenses · offline/licenses",
             [208, 439, 460, 21],
         );
 
         form.building_page.set(None);
-        let feedback = form.label(feedback, [208, SETTINGS_FOOTER_TOP - 40, 460, 39]);
+        let feedback = form.label(&message(feedback), [208, SETTINGS_FOOTER_TOP - 40, 460, 39]);
+        SetWindowLongPtrW(feedback, GWLP_ID, 569);
         form.button(
             "取消",
             IDCANCEL as usize,
@@ -843,9 +958,11 @@ impl Settings {
             keys: [capture_key, ocr_key, translate_key],
             toolbar_buttons,
             language,
+            ui_language,
             mode,
             services,
             ocr_status,
+            ocr_report,
             repair,
             repo,
             startup,
@@ -872,6 +989,9 @@ impl Settings {
                 screenshot_directory: self.screenshot_directory.clone(),
                 toolbar_buttons: self.toolbar_buttons.map(checked),
                 language: LANGUAGES[sel(self.language).min(LANGUAGES.len() - 1)]
+                    .0
+                    .into(),
+                ui_language: PREFERENCES[sel(self.ui_language).min(PREFERENCES.len() - 1)]
                     .0
                     .into(),
                 offline: sel(self.mode) == 1,

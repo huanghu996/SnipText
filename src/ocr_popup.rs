@@ -1,5 +1,9 @@
 //! A non-activating OCR or translation result window, owned by the desktop UI thread.
-use std::cell::Cell;
+mod languages;
+use crate::i18n::tr;
+use crate::translate::LanguagePair;
+use languages::LanguageControls;
+use std::cell::{Cell, RefCell};
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -19,6 +23,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 const BODY: usize = 101;
 const HINT: usize = 102;
 const CLICK_AWAY: u32 = WM_APP + 0x342;
+pub const LANGUAGE_CHANGED: u32 = WM_APP + 0x343;
+pub const POPUP_CLOSED: u32 = WM_APP + 0x344;
 static NEXT_MOUSE_TOKEN: AtomicUsize = AtomicUsize::new(1);
 
 pub struct ResultPopup {
@@ -27,7 +33,9 @@ pub struct ResultPopup {
 
 struct State {
     mouse_token: usize,
-    closed: Arc<AtomicBool>,
+    owner: HWND,
+    closed: RefCell<Arc<AtomicBool>>,
+    languages: LanguageControls,
     hwnd: Cell<HWND>,
     body: Cell<HWND>,
     hint: Cell<HWND>,
@@ -35,6 +43,8 @@ struct State {
     hint_font: Cell<HFONT>,
     dpi: Cell<u32>,
     anchor: RECT,
+    baseline: Cell<RECT>,
+    work_area: Cell<RECT>,
     font_height_limit: Cell<i32>,
     line_height: Cell<i32>,
     arranging: Cell<bool>,
@@ -63,7 +73,7 @@ fn start_mouse_watch(hwnd: HWND, token: usize) -> Result<(), String> {
             0,
         );
         if hook.is_null() {
-            return Err("无法启用点击关闭结果窗。".into());
+            return Err(tr("无法启用点击关闭结果窗。").into());
         }
         let active = MouseWatch {
             hwnd,
@@ -105,6 +115,14 @@ unsafe extern "system" fn mouse_click_hook(code: i32, wp: WPARAM, lp: LPARAM) ->
     if is_mouse_press(code, wp as u32) {
         MOUSE_WATCH.with(|slot| {
             if let Some(mut watch) = slot.get().filter(|watch| !watch.pending) {
+                let state = unsafe { GetWindowLongPtrW(watch.hwnd, GWLP_USERDATA) as *const State };
+                if !state.is_null() && unsafe { (*state).languages.pair.get().is_some() } && lp != 0
+                {
+                    let target = unsafe { WindowFromPoint((*(lp as *const MSLLHOOKSTRUCT)).pt) };
+                    if unsafe { (*state).languages.is_interactive(target) } {
+                        return;
+                    }
+                }
                 watch.pending = true;
                 slot.set(Some(watch));
                 if unsafe { PostMessageW(watch.hwnd, CLICK_AWAY, watch.token, 0) } == 0 {
@@ -114,7 +132,7 @@ unsafe extern "system" fn mouse_click_hook(code: i32, wp: WPARAM, lp: LPARAM) ->
             }
         });
     }
-    // No coordinates or event contents are needed. Always pass the event on.
+    // Forward the original event, including a press that dismisses the language picker.
     unsafe { CallNextHookEx(null_mut(), code, wp, lp) }
 }
 
@@ -204,7 +222,9 @@ impl ResultPopup {
         let anchor = ordered(anchor);
         let state = Box::new(State {
             mouse_token: NEXT_MOUSE_TOKEN.fetch_add(1, Ordering::Relaxed),
-            closed: Arc::new(AtomicBool::new(false)),
+            owner,
+            closed: RefCell::new(Arc::new(AtomicBool::new(false))),
+            languages: LanguageControls::new(),
             hwnd: Cell::new(null_mut()),
             body: Cell::new(null_mut()),
             hint: Cell::new(null_mut()),
@@ -212,6 +232,8 @@ impl ResultPopup {
             hint_font: Cell::new(null_mut()),
             dpi: Cell::new(0),
             anchor,
+            baseline: Cell::new(anchor),
+            work_area: Cell::new(anchor),
             font_height_limit: Cell::new(0),
             line_height: Cell::new(1),
             arranging: Cell::new(false),
@@ -229,7 +251,7 @@ impl ResultPopup {
                 ..zeroed()
             };
             if RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
-                return Err("无法创建结果悬浮窗。".into());
+                return Err(tr("无法创建结果悬浮窗。").into());
             }
             let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
             let hwnd = CreateWindowExW(
@@ -247,7 +269,7 @@ impl ResultPopup {
                 (&*popup.state as *const State).cast(),
             );
             if hwnd.is_null() {
-                return Err("无法打开结果悬浮窗。".into());
+                return Err(tr("无法打开结果悬浮窗。").into());
             }
             let body = CreateWindowExW(
                 0,
@@ -269,7 +291,7 @@ impl ResultPopup {
             let hint = CreateWindowExW(
                 0,
                 w!("STATIC"),
-                w!("点击任意位置关闭"),
+                w!(""),
                 WS_CHILD | WS_VISIBLE | 0x100, // SS_NOTIFY
                 0,
                 0,
@@ -281,17 +303,17 @@ impl ResultPopup {
                 null(),
             );
             if body.is_null() || hint.is_null() {
-                return Err("无法显示结果文字。".into());
+                return Err(tr("无法显示结果文字。").into());
             }
             popup.state.body.set(body);
             popup.state.hint.set(hint);
             for child in [body, hint] {
                 if SetWindowSubclass(child, Some(child_proc), 1, hwnd as usize) == 0 {
-                    return Err("无法初始化结果悬浮窗。".into());
+                    return Err(tr("无法初始化结果悬浮窗。").into());
                 }
             }
             if !popup.set_text(text) {
-                return Err("无法显示结果文字。".into());
+                return Err(tr("无法显示结果文字。").into());
             }
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             start_mouse_watch(hwnd, popup.state.mouse_token)?;
@@ -301,7 +323,27 @@ impl ResultPopup {
     }
 
     pub fn closed_flag(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.state.closed)
+        Arc::clone(&self.state.closed.borrow())
+    }
+
+    pub fn identity(&self) -> usize {
+        self.state.mouse_token
+    }
+
+    pub fn language_revision(&self) -> usize {
+        self.state.languages.revision.get()
+    }
+
+    pub fn language_pair(&self) -> Option<LanguagePair> {
+        self.state.languages.pair.get()
+    }
+
+    pub fn set_language_pair(&self, pair: LanguagePair) {
+        if self.is_open() && unsafe { self.state.languages.prepare(self.state.hwnd.get()) } {
+            self.state.languages.pair.set(Some(pair));
+            self.state.languages.update_labels();
+            self.state.arrange(false);
+        }
     }
 
     pub fn is_open(&self) -> bool {
@@ -327,8 +369,8 @@ impl ResultPopup {
             SendMessageW(self.state.body.get(), EM_LINESCROLL, 0, -i32::MAX as isize);
         }
         self.state.wheel.set(0);
-        // A new result reflows the child controls in place. Only initial display
-        // and a change to the desktop topology or DPI may reposition the frame.
+        // Recompute each result from the original selection, so a shorter
+        // translation can give the extra screen space back.
         self.state.arrange(self.state.dpi.get() == 0)
     }
 }
@@ -369,6 +411,43 @@ struct ContentLayout {
     body: RECT,
     hint: Option<RECT>,
     scrollbar_fits: bool,
+}
+
+fn fit_height(base: RECT, work: RECT, anchor: RECT, requested: i32) -> RECT {
+    let (width, _) = size(base);
+    let height = requested.clamp(1, size(work).1.max(1));
+    // When the original popup fits above the selection, keep the screenshot
+    // visible while there is still enough free space above it.
+    let top = if base.bottom <= anchor.top {
+        (base.bottom - height).clamp(work.top, (work.bottom - height).max(work.top))
+    } else {
+        base.top
+            .clamp(work.top, (work.bottom - height).max(work.top))
+    };
+    let left = if width <= size(work).0 {
+        base.left.clamp(work.left, work.right - width)
+    } else {
+        base.left
+    };
+    RECT {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+    }
+}
+
+struct MeasuredContent {
+    area: RECT,
+    parts: ContentLayout,
+    rows: i32,
+    line: i32,
+}
+
+impl MeasuredContent {
+    fn overflows(&self) -> bool {
+        self.rows > (size(self.parts.body).1 / self.line).max(1)
+    }
 }
 
 fn content_layout(w: i32, h: i32, dpi: u32, line: i32) -> ContentLayout {
@@ -416,6 +495,22 @@ fn font_line_height(control: HWND, font: HFONT, fallback: i32) -> i32 {
     }
 }
 
+fn label_width(control: HWND, font: HFONT, text: &str) -> i32 {
+    unsafe {
+        let dc = GetDC(control);
+        if dc.is_null() {
+            return 0;
+        }
+        let prev = SelectObject(dc, font);
+        let value: Vec<u16> = text.encode_utf16().collect();
+        let mut measured: SIZE = zeroed();
+        GetTextExtentPoint32W(dc, value.as_ptr(), value.len() as i32, &mut measured);
+        SelectObject(dc, prev);
+        ReleaseDC(control, dc);
+        measured.cx
+    }
+}
+
 unsafe fn replace_font(window: HWND, slot: &Cell<HFONT>, font: HFONT) {
     if !font.is_null() {
         SendMessageW(window, WM_SETFONT, font as usize, 0);
@@ -429,7 +524,7 @@ unsafe fn replace_font(window: HWND, slot: &Cell<HFONT>, font: HFONT) {
 impl State {
     fn fonts(&self, dpi: u32, client_height: i32) {
         // Reserve a pixel so the multiline EDIT can display one complete line.
-        let limit = (client_height - 1).max(1);
+        let limit = (client_height - 1).clamp(1, px(32, dpi));
         let dpi_changed = self.dpi.replace(dpi) != dpi;
         if self.font_height_limit.replace(limit) == limit && !dpi_changed {
             return;
@@ -466,6 +561,38 @@ impl State {
         result
     }
 
+    unsafe fn measure(&self, client: RECT, dpi: u32) -> MeasuredContent {
+        let body = self.body.get();
+        let area = self.languages.layout(client, dpi, self.hint_font.get());
+        let (width, height) = size(area);
+        self.fonts(dpi, height);
+        let line = self.line_height.get().max(1);
+        let parts = content_layout(width, height, dpi, line);
+        let (w, h) = size(parts.body);
+        SetWindowPos(
+            body,
+            null_mut(),
+            area.left + parts.body.left,
+            area.top + parts.body.top,
+            w,
+            h,
+            SWP_NOACTIVATE | SWP_NOZORDER,
+        );
+        SendMessageW(
+            body,
+            EM_SETMARGINS,
+            (EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize,
+            0,
+        );
+        let rows = (SendMessageW(body, EM_GETLINECOUNT, 0, 0) as i32).max(1);
+        MeasuredContent {
+            area,
+            parts,
+            line,
+            rows,
+        }
+    }
+
     fn layout(&self, relocate: bool) -> bool {
         unsafe {
             let hwnd = self.hwnd.get();
@@ -490,7 +617,10 @@ impl State {
                     right: left.saturating_add(GetSystemMetrics(SM_CXVIRTUALSCREEN)),
                     bottom: top.saturating_add(GetSystemMetrics(SM_CYVIRTUALSCREEN)),
                 };
-                let rect = placement(self.anchor, mi.rcWork, mi.rcMonitor, desktop, px(8, dpi));
+                self.work_area.set(mi.rcWork);
+                let original = placement(self.anchor, mi.rcWork, mi.rcMonitor, desktop, px(8, dpi));
+                let rect = fit_height(original, mi.rcWork, self.anchor, size(original).1);
+                self.baseline.set(rect);
                 let (w, h) = size(rect);
                 if SetWindowPos(
                     hwnd,
@@ -510,45 +640,93 @@ impl State {
             if GetClientRect(hwnd, &mut client) == 0 {
                 return false;
             }
-            let (w, h) = size(client);
-            self.fonts(dpi, h);
-            let line = self.line_height.get();
-            let parts = content_layout(w, h, dpi, line);
-            let (body_w, body_h) = size(parts.body);
+            let mut frame: RECT = zeroed();
+            if GetWindowRect(hwnd, &mut frame) == 0 {
+                return false;
+            }
+            let border = size(frame).1 - size(client).1;
+            let base = self.baseline.get();
+            let work = self.work_area.get();
+            let maximum = (size(work).1 - border).max(1);
+            client.bottom = (size(base).1 - border).clamp(1, maximum);
             ShowScrollBar(body, SB_VERT, 0);
-            SetWindowPos(
-                body,
-                null_mut(),
-                parts.body.left,
-                parts.body.top,
-                body_w,
-                body_h,
-                SWP_NOACTIVATE | SWP_NOZORDER,
-            );
-            SendMessageW(
-                body,
-                EM_SETMARGINS,
-                (EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize,
-                0,
-            );
-            let rows = (SendMessageW(body, EM_GETLINECOUNT, 0, 0) as i32).max(1);
-            let overflows = rows > (body_h / line).max(1);
+            let mut measured = self.measure(client, dpi);
+            if measured.overflows() && client.bottom < maximum {
+                // The native EDIT supplies the actual wrapped line count. A
+                // bounded number of layouts also covers the compact language
+                // strip changing into a header, without scanning the text.
+                let minimum = client.bottom;
+                client.bottom = maximum;
+                measured = self.measure(client, dpi);
+                if !measured.overflows() {
+                    let row_height = measured.rows.saturating_mul(measured.line);
+                    let header = maximum - size(measured.area).1;
+                    let text_height = row_height.saturating_add(1 + 2 * px(12, dpi));
+                    let candidate =
+                        content_layout(size(measured.area).0, text_height, dpi, measured.line);
+                    let footer_loss = if candidate.hint.is_some() {
+                        px(20, dpi) + px(6, dpi)
+                    } else {
+                        0
+                    };
+                    client.bottom = (text_height + header + footer_loss).clamp(minimum, maximum);
+                    measured = self.measure(client, dpi);
+                    if measured.overflows() && client.bottom < maximum {
+                        // Fallback for a driver or font whose EDIT formatting
+                        // changed between the two sizes.
+                        client.bottom = maximum;
+                        measured = self.measure(client, dpi);
+                    }
+                }
+            }
+            let rect = fit_height(base, work, self.anchor, client.bottom + border);
+            if (frame.left, frame.top, frame.right, frame.bottom)
+                != (rect.left, rect.top, rect.right, rect.bottom)
+            {
+                let (w, h) = size(rect);
+                if SetWindowPos(
+                    hwnd,
+                    null_mut(),
+                    rect.left,
+                    rect.top,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_NOZORDER,
+                ) == 0
+                {
+                    return false;
+                }
+            }
+            self.languages.apply_font(self.hint_font.get());
+            let overflows = measured.overflows();
+            let text_rect = measured.area;
+            let parts = measured.parts;
             ShowScrollBar(body, SB_VERT, (parts.scrollbar_fits && overflows) as i32);
             if let Some(hint) = parts.hint {
                 let (width, height) = size(hint);
-                SetWindowTextW(
-                    self.hint.get(),
-                    if overflows && width >= px(205, dpi) {
-                        w!("滚动查看更多 · 点击任意位置关闭")
+                let (brief, scrolling) = if self.languages.pair.get().is_some() {
+                    (
+                        tr("点击其他位置关闭"),
+                        tr("滚动查看更多 · 点击其他位置关闭"),
+                    )
+                } else {
+                    (
+                        tr("点击任意位置关闭"),
+                        tr("滚动查看更多 · 点击任意位置关闭"),
+                    )
+                };
+                let caption =
+                    if overflows && label_width(hwnd, self.hint_font.get(), scrolling) <= width {
+                        scrolling
                     } else {
-                        w!("点击任意位置关闭")
-                    },
-                );
+                        brief
+                    };
+                SetWindowTextW(self.hint.get(), crate::config::wide(caption).as_ptr());
                 SetWindowPos(
                     self.hint.get(),
                     null_mut(),
-                    hint.left,
-                    hint.top,
+                    text_rect.left + hint.left,
+                    text_rect.top + hint.top,
                     width,
                     height,
                     SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
@@ -605,6 +783,10 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
         let state = &*state;
         match msg {
             WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
+            WM_COMMAND if languages::is_action(wp & 0xffff) => {
+                state.languages.command(state, wp & 0xffff);
+                0
+            }
             CLICK_AWAY if wp == state.mouse_token => {
                 DestroyWindow(hwnd);
                 0
@@ -622,6 +804,7 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                 0
             }
             WM_DPICHANGED | WM_DISPLAYCHANGE => {
+                state.languages.close_menu();
                 state.arrange(true);
                 0
             }
@@ -640,12 +823,16 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                 GetSysColorBrush(COLOR_WINDOW) as LRESULT
             }
             WM_NCDESTROY => {
-                state.closed.store(true, Ordering::Release);
+                state.closed.borrow().store(true, Ordering::Release);
+                state.languages.close_menu();
                 stop_mouse_watch(hwnd, state.mouse_token);
                 state.hwnd.set(null_mut());
                 state.body.set(null_mut());
                 state.hint.set(null_mut());
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                if !state.owner.is_null() {
+                    PostMessageW(state.owner, POPUP_CLOSED, state.mouse_token, 0);
+                }
                 for font in [&state.body_font, &state.hint_font] {
                     let f = font.replace(null_mut());
                     if !f.is_null() {
@@ -776,5 +963,31 @@ mod tests {
         assert!(narrow.hint.is_none() && !narrow.scrollbar_fits);
         let normal = content_layout(400, 220, 144, 32);
         assert!(normal.hint.is_some() && normal.scrollbar_fits);
+    }
+
+    #[test]
+    fn growth_keeps_the_original_top_until_the_work_area_is_full_and_can_shrink() {
+        let work = rect(0, 0, 3840, 2100);
+        let anchor = rect(100, 900, 321, 928);
+        let base = rect(100, 940, 321, 968);
+        assert_eq!(
+            coords(fit_height(base, work, anchor, 800)),
+            (100, 940, 321, 1740)
+        );
+        assert_eq!(
+            coords(fit_height(base, work, anchor, 1800)),
+            (100, 300, 321, 2100)
+        );
+        assert_eq!(
+            coords(fit_height(base, work, anchor, 4500)),
+            (100, 0, 321, 2100)
+        );
+        assert_eq!(coords(fit_height(base, work, anchor, 28)), coords(base));
+        let above = rect(90, 1960, 600, 2020);
+        let low_selection = rect(90, 2030, 600, 2090);
+        assert_eq!(
+            coords(fit_height(above, work, low_selection, 500)),
+            (90, 1520, 600, 2020)
+        );
     }
 }

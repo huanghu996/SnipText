@@ -1,0 +1,181 @@
+翻译已取消。	翻譯已取消。	Translation cancelled.	翻訳をキャンセルしました。
+服务测试已取消。	服務測試已取消。	Service test cancelled.	サービスのテストをキャンセルしました。
+没有可翻译的文字。	沒有可翻譯的文字。	There is no text to translate.	翻訳するテキストがありません。
+请选择不同的原文语言和译文语言。	請選擇不同的原文語言和譯文語言。	Choose different source and target languages.	原文と訳文には異なる言語を選んでください。
+本地模型仅支持英文译为简体中文。“{0} → {1}”请使用在线服务。	本機模型僅支援英文譯為簡體中文。「{0} → {1}」請使用線上服務。	The local model translates English into Simplified Chinese only. Use an online service for {0} → {1}.	ローカルモデルは英語から簡体字中国語への翻訳専用です。{0} → {1} にはオンラインサービスを使用してください。
+原文里没有英文字母。请检查语言选择，或使用在线翻译服务。	原文裡沒有英文字母。請檢查語言選擇，或使用線上翻譯服務。	The source contains no Latin letters. Check the language selection or use an online service.	原文にラテン文字がありません。言語の選択を確認するか、オンラインサービスを使用してください。
+本地英译中	本機英譯中	Local EN → ZH	ローカル英中翻訳
+服务 {0}	服務 {0}	Service {0}	サービス {0}
+请填写这项服务的模型名称。	請填寫這項服務的模型名稱。	Enter a model name for this service.	このサービスのモデル名を入力してください。
+无法读取此服务的 Windows 凭据。	無法讀取此服務的 Windows 認證。	Could not read this service’s Windows credential.	このサービスの Windows 資格情報を読み取れませんでした。
+密钥包含无效字符，请重新粘贴。	金鑰包含無效字元，請重新貼上。	The API key contains an invalid character. Paste it again.	API キーに使用できない文字が含まれています。貼り付け直してください。
+无法连接翻译服务或请求超时，请检查网络和接口地址。	無法連線至翻譯服務或要求逾時，請檢查網路和API 網址。	Could not connect to the translation service, or the request timed out. Check the network and API address.	翻訳サービスに接続できなかったか、要求がタイムアウトしました。ネットワークと API アドレスを確認してください。
+翻译服务响应中断或读取超时。	翻譯服務回應中斷或讀取逾時。	The translation response was interrupted or timed out.	翻訳結果の受信が中断したか、タイムアウトしました。
+翻译服务返回的内容过大。	翻譯服務傳回的內容過大。	The translation service returned too much data.	翻訳サービスからの応答が大きすぎます。
+翻译服务没有返回有效的 JSON。	翻譯服務沒有傳回有效的 JSON。	The translation service returned invalid JSON.	翻訳サービスから有効な JSON が返されませんでした。
+翻译服务没有返回译文。	翻譯服務沒有傳回譯文。	The translation service returned no translation.	翻訳サービスから訳文が返されませんでした。
+模型输出达到长度上限，请检查服务的输出限制。	模型輸出達到長度上限，請檢查服務的輸出上限。	The model reached its output limit. Check the service’s output settings.	モデルの出力上限に達しました。サービスの出力設定を確認してください。
+服务返回的译文为空，请检查模型是否支持聊天补全接口。	服務傳回的譯文為空，請檢查模型是否支援聊天補全介面。	The translation was empty. Check whether the model supports the Chat Completions API.	訳文が空です。モデルが Chat Completions API に対応しているか確認してください。
+服务返回了重定向，请直接填写最终接口地址。	服務傳回了重新導向，請直接填寫最終API 網址。	The service redirected the request. Enter the final API address directly.	サービスからリダイレクトが返されました。転送先の API アドレスを直接入力してください。
+请核对这项服务的 API 地址、密钥和模型访问权限。	請核對這項服務的 API 網址、金鑰和模型存取權限。	Check this service’s API address, key, and model access permissions.	このサービスの API アドレス、キー、モデルのアクセス権を確認してください。
+请检查接口地址和模型名称。	請檢查API 網址和模型名稱。	Check the API address and model name.	API アドレスとモデル名を確認してください。
+请求过于频繁或额度已用完。	要求過於頻繁或額度已用完。	The request rate limit or usage quota was exceeded.	リクエストの回数制限、または利用枠の上限に達しました。
+服务暂时不可用，请稍后重试。	服務暫時無法使用，請稍後重試。	The service is temporarily unavailable. Try again later.	サービスは一時的に利用できません。しばらくしてから再試行してください。
+请检查在线翻译配置。	請檢查線上翻譯設定。	Check the online translation settings.	オンライン翻訳の設定を確認してください。
+在线翻译失败（HTTP {0}）。{1}	線上翻譯失敗（HTTP {0}）。{1}	Online translation failed (HTTP {0}). {1}	オンライン翻訳に失敗しました（HTTP {0}）。{1}
+尚未安装离线英译简中组件，请将离线包解压到程序所在目录。	尚未安裝離線英譯簡中元件，請將離線套件解壓到程式所在目錄。	The offline English-to-Chinese component is missing. Extract the offline package into the program directory.	オフライン英中翻訳コンポーネントがありません。オフラインパッケージをプログラムのフォルダーに展開してください。
+无法启动离线英译简中组件，请检查安装。	無法啟動離線英譯簡中元件，請檢查安裝狀態。	Could not start offline English-to-Chinese translation. Check the installation.	オフライン英中翻訳を起動できませんでした。インストール状態を確認してください。
+离线翻译超时，请重新框选较小的文字区域。	離線翻譯逾時，請重新框選較小的文字區域。	Offline translation timed out. Select a smaller passage and try again.	オフライン翻訳がタイムアウトしました。範囲を小さくしてやり直してください。
+离线翻译工作线程已退出。	離線翻譯工作執行緒已結束。	The offline translation worker exited.	オフライン翻訳の処理が終了しました。
+无法读取离线翻译结果。	無法讀取離線翻譯結果。	Could not read the offline translation result.	オフライン翻訳の結果を読み取れませんでした。
+离线翻译失败，请检查离线组件。{0}	離線翻譯失敗，請檢查離線元件。{0}	Offline translation failed. Check the offline component. {0}	オフライン翻訳に失敗しました。コンポーネントを確認してください。{0}
+无法将文字传给离线组件。	無法將文字傳給離線元件。	Could not send the text to the offline component.	オフライン翻訳コンポーネントにテキストを送信できませんでした。
+离线组件返回了无效文本。	離線元件傳回了無效文字。	The offline component returned invalid text.	オフライン翻訳コンポーネントから無効なテキストが返されました。
+离线组件没有返回译文。	離線元件沒有傳回譯文。	The offline component returned no translation.	オフライン翻訳コンポーネントから訳文が返されませんでした。
+选区里没有识别到文字。请尝试只框选需要的段落。	選取範圍內沒有辨識到文字。請嘗試只框選需要的段落。	No text was recognized in the selection. Try selecting just the passage you need.	選択範囲から文字を認識できませんでした。必要な段落だけを選択してください。
+OCR 超时，已结束本次识别。请缩小选区后重试。	OCR 逾時，已結束本次辨識。請縮小選取範圍後重試。	OCR timed out and was stopped. Select a smaller area and try again.	文字認識がタイムアウトしたため停止しました。範囲を小さくしてやり直してください。
+未能识别这张截图。请重新框选文字后再试。	未能辨識這張截圖。請重新框選文字後再試。	Could not recognize text in this screenshot. Select the text again.	このスクリーンショットの文字を認識できませんでした。文字の範囲を選択し直してください。
+截图像素数据无效。	截圖像素資料無效。	The screenshot contains invalid pixel data.	スクリーンショットの画像データが無効です。
+无法启动离线 OCR 引擎 {0}。系统错误：{1}	無法啟動離線 OCR 引擎 {0}。系統錯誤：{1}	Could not start the offline OCR engine {0}. System error: {1}	オフライン OCR エンジン {0} を起動できませんでした。システムエラー：{1}
+OCR 工作线程意外退出。	OCR 工作執行緒意外結束。	The OCR worker exited unexpectedly.	文字認識の処理が予期せず終了しました。
+无法发送截图给 OCR：{0}	無法傳送截圖給 OCR：{0}	Could not send the screenshot to OCR: {0}	スクリーンショットを OCR に送信できませんでした：{0}
+无法创建截图 PNG：{0}	無法建立截圖 PNG：{0}	Could not create the screenshot PNG: {0}	スクリーンショットの PNG を作成できませんでした：{0}
+无法编码截图：{0}	無法編碼截圖：{0}	Could not encode the screenshot: {0}	スクリーンショットをエンコードできませんでした：{0}
+无法完成截图编码：{0}	無法完成截圖編碼：{0}	Could not finish encoding the screenshot: {0}	スクリーンショットのエンコードを完了できませんでした：{0}
+无法读取 OCR 结果：{0}	無法讀取 OCR 結果：{0}	Could not read the OCR result: {0}	文字認識の結果を読み取れませんでした：{0}
+OCR 进程提前退出，请确认所选语言的模型和词典完整。	OCR 處理程序提前結束，請確認所選語言的模型和辭典完整。	The OCR process exited early. Check that the selected language’s model and dictionary are installed.	文字認識が途中で終了しました。選択した言語のモデルと辞書が揃っているか確認してください。
+OCR 引擎	OCR 引擎	OCR engine	OCR エンジン
+OCR 词典	OCR 辭典	OCR dictionary	OCR 辞書
+OCR 模型	OCR 模型	OCR model	OCR モデル
+{0}文件为空	{0}檔案為空	The {0} file is empty	{0}のファイルが空です
+缺少 {0}文件	缺少 {0}檔案	Missing {0} file	{0}のファイルがありません
+缺少 {0}	缺少 {0}	Missing {0}	{0}がありません
+无法读取 {0}（系统错误：{1}）	無法讀取 {0}（系統錯誤：{1}）	Could not read {0} (system error: {1})	{0}を読み取れません（システムエラー：{1}）
+{0}：{1}\n请下载并运行完整安装包：\n{2}	{0}：{1}\n請下載並執行完整安裝程式：\n{2}	{0}: {1}\nDownload and run the full installer:\n{2}	{0}：{1}\n完全版のインストーラーをダウンロードして実行してください：\n{2}
+不支持的 OCR 识别语言：{0}	不支援的 OCR 辨識語言：{0}	Unsupported OCR language: {0}	この言語の文字認識には対応していません：{0}
+OCR 返回了无法读取的结果。	OCR 傳回了無法讀取的結果。	The OCR result could not be decoded.	文字認識の結果を解析できませんでした。
+OCR 返回了无效的文字块。	OCR 傳回了無效的文字區塊。	OCR returned an invalid text block.	文字認識で無効なテキストブロックが返されました。
+离线 OCR 识别失败（错误码 {0}）。	離線 OCR 辨識失敗（錯誤碼 {0}）。	Offline OCR failed (error {0}).	オフライン文字認識に失敗しました（エラーコード {0}）。
+OCR 返回了无效的状态码。	OCR 傳回了無效的狀態碼。	OCR returned an invalid status code.	文字認識で無効な状態コードが返されました。
+无法创建本地工作进程作业：{0}	無法建立本機工作處理程序作業：{0}	Could not create the local worker job: {0}	ローカル処理用のジョブを作成できませんでした：{0}
+无法配置本地工作进程作业：{0}	無法設定本機工作處理程序作業：{0}	Could not configure the local worker job: {0}	ローカル処理用のジョブを設定できませんでした：{0}
+无法管理本地工作进程：{0}	無法管理本機工作處理程序：{0}	Could not manage the local worker process: {0}	ローカル処理プロセスを管理できませんでした：{0}
+文字识别暂时不可用。请检查网络连接，右键托盘图标，选择「检查并修复文字识别」。	文字辨識暫時無法使用。請檢查網路連線，右鍵通知區域圖示，選擇「檢查並修復文字辨識」。	OCR is temporarily unavailable. Check the network, right-click the tray icon, and choose “Check and repair OCR”.	文字認識は一時的に利用できません。ネットワークを確認し、通知領域のアイコンを右クリックして「文字認識を確認して修復」を選んでください。
+创建组件缓存失败：{0}	建立元件快取失敗：{0}	Could not create the component cache: {0}	コンポーネントのキャッシュを作成できませんでした：{0}
+组件下载地址无效。	元件下載網址無效。	The component download address is invalid.	コンポーネントのダウンロード先が無効です。
+组件下载跳转到未受信任的站点。	元件下載重新導向到未受信任的網站。	The component download redirected to an untrusted site.	コンポーネントのダウンロード先が信頼されていないサイトに転送されました。
+组件下载超时。	元件下載逾時。	The component download timed out.	コンポーネントのダウンロードがタイムアウトしました。
+GitHub 下载组件资源失败（HTTP {0}）。	GitHub 下載元件資源失敗（HTTP {0}）。	GitHub could not deliver the component (HTTP {0}).	GitHub からコンポーネントを取得できませんでした（HTTP {0}）。
+连接 GitHub 组件下载服务失败（{0}）。	連線至 GitHub 元件下載服務失敗（{0}）。	Could not connect to GitHub to download the component ({0}).	コンポーネントをダウンロードするため GitHub に接続できませんでした（{0}）。
+GitHub 跳转缺少地址。	GitHub 重新導向缺少網址。	The GitHub redirect has no destination address.	GitHub の転送先アドレスがありません。
+GitHub 下载跳转地址无效。	GitHub 下載重新導向網址無效。	GitHub supplied an invalid download redirect.	GitHub のダウンロード転送先が無効です。
+组件下载状态异常（HTTP {0}）。	元件下載狀態異常（HTTP {0}）。	Unexpected component download status (HTTP {0}).	コンポーネントのダウンロードで予期しない応答が返されました（HTTP {0}）。
+组件下载跳转次数过多。	元件下載重新導向次數過多。	Too many redirects while downloading the component.	コンポーネントのダウンロードで転送回数が上限を超えました。
+无法写入组件下载缓存：{0}	無法寫入元件下載快取：{0}	Could not write to the component download cache: {0}	コンポーネントのダウンロードキャッシュに書き込めませんでした：{0}
+保存组件资源失败：{0}	儲存元件資源失敗：{0}	Could not save the component: {0}	コンポーネントを保存できませんでした：{0}
+组件下载体积超过固定发行包。	元件下載體積超過指定發行套件。	The downloaded component exceeds the expected release size.	ダウンロードしたコンポーネントが想定される配布サイズを超えています。
+组件下载分段与预期不符。	元件下載分段與預期不符。	The downloaded component range does not match the requested range.	コンポーネントのダウンロード範囲が要求した範囲と一致しません。
+组件资源下载中断。	元件資源下載中斷。	The component download was interrupted.	コンポーネントのダウンロードが中断されました。
+传输组件资源失败：{0}	傳輸元件資源失敗：{0}	Could not transfer the component: {0}	コンポーネントを転送できませんでした：{0}
+组件资源包大小不匹配。	元件資源套件大小不符。	The component package size does not match.	コンポーネントのパッケージサイズが一致しません。
+组件资源包 SHA-256 完整性校验失败。	元件資源套件 SHA-256 完整性驗證失敗。	The component package failed SHA-256 verification.	コンポーネントパッケージの SHA-256 検証に失敗しました。
+组件资源包格式无效：{0}	元件資源套件格式無效：{0}	The component package format is invalid: {0}	コンポーネントパッケージの形式が無効です：{0}
+组件资源包文件清单不匹配。	元件資源套件檔案清單不符。	The component package file list does not match.	コンポーネントパッケージのファイル一覧が一致しません。
+组件包的目录结构不正确。	元件套件的目錄結構不正確。	The component package folder structure is incorrect.	コンポーネントパッケージのフォルダー構造が正しくありません。
+组件资源包含意外文件或路径。	元件資源套件含意外檔案或路徑。	The component package contains an unexpected file or path.	コンポーネントパッケージに想定外のファイルまたはパスがあります。
+组件文件属性或大小异常：{0}	元件檔案屬性或大小異常：{0}	Unexpected component file attributes or size: {0}	コンポーネントファイルの属性またはサイズが想定と異なります：{0}
+组件文件大小不符：{0}	元件檔案大小不符：{0}	Component file size mismatch: {0}	コンポーネントファイルのサイズが一致しません：{0}
+发布组件缓存失败：{0}	發佈元件快取失敗：{0}	Could not publish the component cache: {0}	コンポーネントのキャッシュを使用可能にできませんでした：{0}
+这台电脑缺少完整的离线英译中组件。请联网后重新翻译一次，或运行新版完整安装包。	這臺電腦缺少完整的離線英譯中元件。請聯網後重新翻譯一次，或執行新版完整安裝程式。	The offline English-to-Chinese component is incomplete. Connect to the internet and translate again, or run the latest full installer.	オフライン英中翻訳のコンポーネントが不足しています。インターネットに接続してもう一度翻訳するか、最新版の完全インストーラーを実行してください。
+组合键中有重复的修饰键。	組合鍵中有重複的修飾鍵。	The shortcut contains a duplicate modifier key.	ショートカットに同じ修飾キーが複数含まれています。
+功能键范围为 F1 到 F24。	功能鍵範圍為 F1 到 F24。	Function keys must be between F1 and F24.	ファンクションキーは F1～F24 の範囲で指定してください。
+无法识别快捷键「{0}」。例如 Alt+A 或 Ctrl+Shift+F8。	無法辨識快速鍵「{0}」。例如 Alt+A 或 Ctrl+Shift+F8。	Unrecognized shortcut “{0}”. Try Alt+A or Ctrl+Shift+F8.	ショートカット「{0}」を認識できません。Alt+A や Ctrl+Shift+F8 の形式で指定してください。
+请仅指定一个主键。	請僅指定一個主鍵。	Use only one main key in a shortcut.	ショートカットのメインキーは 1 つにしてください。
+组合键缺少字母、数字或功能键。	組合鍵缺少字母、數字或功能鍵。	The shortcut needs a letter, number, or function key.	ショートカットに英字、数字、またはファンクションキーが必要です。
+字母、数字和空格需要配合 Alt、Ctrl、Shift 或 Win。	字母、數字和空白鍵需要配合 Alt、Ctrl、Shift 或 Win。	Combine letters, numbers, or Space with Alt, Ctrl, Shift, or Win.	英字、数字、スペースには Alt、Ctrl、Shift、Win のいずれかを組み合わせてください。
+「{0}」和「{1}」的快捷键重复了，请换一个。	「{0}」和「{1}」的快速鍵重複了，請換一個。	“{0}” and “{1}” have the same shortcut. Choose different keys.	「{0}」と「{1}」のショートカットが同じです。異なるキーを割り当ててください。
+无法找到当前用户的本地配置目录。	無法找到目前使用者的本機設定目錄。	Could not find the current user’s local configuration directory.	現在のユーザーのローカル設定フォルダーが見つかりません。
+读取设置失败：{0}	讀取設定失敗：{0}	Could not read settings: {0}	設定を読み取れませんでした：{0}
+读取设置目录失败：{0}	讀取設定目錄失敗：{0}	Could not read the settings directory: {0}	設定フォルダーを読み取れませんでした：{0}
+写入设置失败：{0}	寫入設定失敗：{0}	Could not write settings: {0}	設定を書き込めませんでした：{0}
+保存设置失败：{0}	儲存設定失敗：{0}	Could not save settings: {0}	設定を保存できませんでした：{0}
+读取 Windows 凭据失败：{0}	讀取 Windows 認證失敗：{0}	Could not read Windows credentials: {0}	Windows 資格情報を読み取れませんでした：{0}
+API 密钥格式无效。	API 金鑰格式無效。	The API key format is invalid.	API キーの形式が無効です。
+保存 Windows 凭据失败：{0}	儲存 Windows 認證失敗：{0}	Could not save Windows credentials: {0}	Windows 資格情報を保存できませんでした：{0}
+原有翻译服务	原有翻譯服務	Existing translation service	既存の翻訳サービス
+请使用 HTTPS，或在此服务设置中明确允许向当前 HTTP 地址明文发送文字和密钥。	請使用 HTTPS，或在此服務設定中明確允許向目前 HTTP 網址傳送未加密的文字和金鑰。	Use HTTPS, or explicitly allow sending text and the API key in cleartext to this HTTP address in the service settings.	HTTPS を使用するか、このサービスの設定で、この HTTP アドレスにテキストと API キーを平文で送信することを明示的に許可してください。
+请填写完整的 HTTP 或 HTTPS API 地址。	請填寫完整的 HTTP 或 HTTPS API 網址。	Enter a complete HTTP or HTTPS API address.	完全な HTTP または HTTPS の API アドレスを入力してください。
+API 地址不能包含账号、密码、查询参数或片段标记。	API 網址不能包含帳號、密碼、查詢參數或片段標記。	An API address cannot include credentials, query parameters, or a fragment.	API アドレスにユーザー名、パスワード、クエリパラメーター、フラグメントは含められません。
+第 {0} 个翻译服务的标识无效，请删除后重新添加。	第 {0} 個翻譯服務的識別碼無效，請刪除後重新新增。	Translation service {0} has an invalid ID. Remove it and add it again.	{0} 番目の翻訳サービスの ID が無効です。一度削除して追加し直してください。
+请填写第 {0} 个翻译服务的名称。	請填寫第 {0} 個翻譯服務的名稱。	Enter a name for translation service {0}.	{0} 番目の翻訳サービスの名前を入力してください。
+请填写「{0}」的模型名称。	請填寫「{0}」的模型名稱。	Enter a model name for “{0}”.	「{0}」のモデル名を入力してください。
+「{0}」的密钥含有换行等无效字符，请重新粘贴。	「{0}」的金鑰含有換行等無效字元，請重新貼上。	The key for “{0}” contains an invalid character such as a line break. Paste it again.	「{0}」のキーに改行などの無効な文字が含まれています。貼り付け直してください。
+{0} 请在翻译设置中重新核对密钥。	{0} 請在翻譯設定中重新核對金鑰。	{0} Check the API keys in translation settings.	{0} 翻訳設定で API キーを確認してください。
+这不是有效的 SnipText 加密配置文件。	這不是有效的 SnipText 加密設定檔案。	This is not a valid encrypted SnipText settings file.	有効な SnipText の暗号化設定ファイルではありません。
+无法解密。请检查口令，或确认配置文件完整。	無法解密。請檢查密碼，或確認設定檔案完整。	Decryption failed. Check the password and file integrity.	復号できませんでした。パスワードとファイルの破損の有無を確認してください。
+请输入配置文件的加密口令。	請輸入設定檔案的加密密碼。	Enter the password for the encrypted settings file.	暗号化した設定ファイルのパスワードを入力してください。
+无法准备配置文件加密。	無法準備設定檔案加密。	Could not initialize encryption for the settings file.	設定ファイルの暗号化を準備できませんでした。
+请先输入配置文件的加密口令。	請先輸入設定檔案的加密密碼。	Enter a password to encrypt the settings file.	設定ファイルの暗号化に使うパスワードを入力してください。
+无法生成加密所需的随机数据。	無法產生加密所需的隨機資料。	Could not generate the random data needed for encryption.	暗号化に必要な乱数を生成できませんでした。
+有服务的密钥无法从 Windows 凭据管理器读取。请在翻译设置中重新保存密钥，再导出。	有服務的金鑰無法從 Windows 認證管理員讀取。請在翻譯設定中重新儲存金鑰，再匯出。	A service key could not be read from Windows Credential Manager. Save the key again in translation settings, then export.	Windows 資格情報マネージャーからサービスキーを読み取れませんでした。翻訳設定でキーを保存し直してからエクスポートしてください。
+无法打包当前设置。	無法打包目前設定。	Could not package the current settings.	現在の設定をまとめられませんでした。
+配置文件过大，无法导出。	設定檔案過大，無法匯出。	The settings file is too large to export.	設定ファイルが大きすぎてエクスポートできません。
+配置文件加密失败。	設定檔案加密失敗。	Could not encrypt the settings file.	設定ファイルを暗号化できませんでした。
+无法写入加密配置文件。	無法寫入加密設定檔案。	Could not write the encrypted settings file.	暗号化した設定ファイルを書き込めませんでした。
+请选择配置文件的保存位置。	請選擇設定檔案的儲存位置。	Choose where to save the settings file.	設定ファイルの保存先を選んでください。
+无法在此文件夹创建配置文件，请换一个位置。	無法在此資料夾建立設定檔案，請換一個位置。	Could not create the settings file in this folder. Choose a different folder.	このフォルダーに設定ファイルを作成できませんでした。別のフォルダーを選んでください。
+配置文件未保存成功。请检查磁盘空间和文件是否被占用。	設定檔案未儲存成功。請檢查磁碟空間和檔案是否正在使用中。	Could not save the settings file. Check free disk space and whether the file is in use.	設定ファイルを保存できませんでした。ディスクの空き容量とファイルが使用中かどうかを確認してください。
+无法打开这个配置文件。	無法開啟這個設定檔案。	Could not open this settings file.	この設定ファイルを開けませんでした。
+配置文件读取失败。	設定檔案讀取失敗。	Could not read the settings file.	設定ファイルを読み取れませんでした。
+配置文件过大，无法导入。	設定檔案過大，無法匯入。	The settings file is too large to import.	設定ファイルが大きすぎてインポートできません。
+这个配置文件的版本暂不支持。请确认两台电脑都使用最新版。	這個設定檔案的版本暫不支援。請確認兩臺電腦都使用最新版。	This settings file version is unsupported. Update SnipText on both computers.	この設定ファイルのバージョンには対応していません。両方の PC で SnipText を最新版にしてください。
+配置文件中的设置或服务密钥不完整。	設定檔案中的設定或服務金鑰不完整。	The settings file is missing settings or service keys.	設定ファイル内の設定またはサービスキーが不足しています。
+无法定位当前 SnipText 程序。	無法定位目前 SnipText 程式。	Could not locate the running SnipText executable.	現在実行中の SnipText プログラムが見つかりません。
+无法读取 Windows 登录启动项（{0}）。	無法讀取 Windows 登入啟動項目（{0}）。	Could not read the Windows sign-in startup entry ({0}).	Windows のサインイン時の起動項目を読み取れませんでした（{0}）。
+无法读取登录启动项（{0}）。	無法讀取登入啟動項目（{0}）。	Could not read the startup entry ({0}).	起動項目を読み取れませんでした（{0}）。
+登录启动项数据异常，请在 Windows 启动应用中检查 SnipText。	登入啟動項目資料異常，請在 Windows 啟動應用程式中檢查 SnipText。	The startup entry contains unexpected data. Check SnipText in Windows Startup apps.	起動項目のデータが異常です。Windows の「スタートアップ アプリ」で SnipText を確認してください。
+登录启动项读取中断（{0}），请重试。	登入啟動項目讀取中斷（{0}），請重試。	Reading the startup entry was interrupted ({0}). Try again.	起動項目の読み取りが中断しました（{0}）。もう一度お試しください。
+无法更改 Windows 登录启动项（{0}）。	無法更改 Windows 登入啟動項目（{0}）。	Could not change the Windows startup entry ({0}).	Windows の起動項目を変更できませんでした（{0}）。
+当前程序路径超过 Windows 登录启动命令的 260 字符限制。请移到较短的路径。	目前程式路徑超過 Windows 登入啟動命令的 260 字元限制。請移到較短的路徑。	The program path exceeds the 260-character Windows startup-command limit. Move SnipText to a shorter path.	プログラムのパスが Windows の起動コマンドの上限（260 文字）を超えています。短いパスに移動してください。
+未注册登录启动项。	未註冊登入啟動項目。	No sign-in startup entry is registered.	サインイン時の起動項目は登録されていません。
+Windows 仍有 SnipText 启动项。可修复以移除。	Windows 仍有 SnipText 啟動項目。可修復以移除。	Windows still has a SnipText startup entry. Repair it to remove the entry.	Windows に SnipText の起動項目が残っています。「修復」で削除できます。
+Windows 启动授权状态未知。请在「设置 → 应用 → 启动」中检查 SnipText。	Windows 啟動授權狀態未知。請在「設定 → 應用程式 → 啟動」中檢查 SnipText。	The Windows startup approval state is unknown. Check SnipText in Settings → Apps → Startup.	Windows の起動許可の状態を確認できません。「設定 → アプリ → スタートアップ」で SnipText を確認してください。
+Windows 已禁用此启动项。修复后将使用当前程序在登录时启动。	Windows 已停用此啟動項目。修復後將使用目前程式在登入時啟動。	Windows has disabled this startup entry. Repair it to launch the current program at sign-in.	Windows でこの起動項目が無効になっています。修復すると、サインイン時に現在のプログラムが起動します。
+缺少登录启动项。可修复以注册当前程序。	缺少登入啟動項目。可修復以註冊目前程式。	The startup entry is missing. Repair it to register the current program.	起動項目がありません。修復すると現在のプログラムが登録されます。
+已登记的程序路径或参数与当前程序不符。可修复以更新。	已登記的程式路徑或參數與目前程式不符。可修復以更新。	The registered path or arguments differ from the current program. Repair the entry to update it.	登録済みのパスまたは引数が現在のプログラムと一致しません。修復すると更新されます。
+已注册当前程序，Windows 未禁用此启动项。	已註冊目前程式，Windows 未停用此啟動項目。	The current program is registered and Windows has not disabled this startup entry.	現在のプログラムが登録されており、Windows でこの起動項目は無効にされていません。
+Windows 启动项已在其他地方更改，请刷新后重试。	Windows 啟動項目已在其他地方更改，請重新整理後重試。	Another process changed the Windows startup entry. Refresh and try again.	別の場所で Windows の起動項目が変更されました。状態を更新して再試行してください。
+启动项已在其他地方更改，保留了外部更改。	啟動項目已在其他地方更改，保留了外部更改。	The startup entry was changed elsewhere. The external change was preserved.	別の場所で起動項目が変更されたため、その変更を保持しました。
+Windows 启动授权状态未知，请先在系统的「启动」设置中检查 SnipText。	Windows 啟動授權狀態未知，請先在系統的「啟動」設定中檢查 SnipText。	The Windows startup approval state is unknown. Check SnipText in the system Startup settings first.	Windows の起動許可の状態を確認できません。先にシステムの「スタートアップ」で SnipText を確認してください。
+请输入可信公开仓库，格式为 owner/repo。	請輸入可信公開存放庫，格式為 owner/repo。	Enter a trusted public repository in owner/repo format.	信頼できる公開リポジトリを owner/repo の形式で入力してください。
+GitHub Release 标签不是有效的语义版本。	GitHub Release 標籤不是有效的語義版本。	The GitHub release tag is not a valid semantic version.	GitHub リリースのタグが有効なセマンティックバージョンではありません。
+新版没有发布 {0}。	新版沒有發佈 {0}。	The new release does not include {0}.	新しいリリースに {0} が含まれていません。
+发布资产大小或标识无效。	發行檔案大小或識別碼無效。	The release asset has an invalid size or ID.	リリースファイルのサイズまたは ID が無効です。
+该发布资产缺少 GitHub 提供的 SHA-256 摘要。	此發行檔案缺少 GitHub 提供的 SHA-256 摘要。	The release asset has no SHA-256 digest from GitHub.	リリースファイルに GitHub の SHA-256 ハッシュ値がありません。
+GitHub 仓库或正式发行版不存在。	GitHub 存放庫或正式發行版不存在。	The GitHub repository or a stable release could not be found.	GitHub のリポジトリ、または正式リリースが見つかりません。
+GitHub 限制了此次请求，请稍后再试。	GitHub 限制了此次要求，請稍後再試。	GitHub limited this request. Try again later.	GitHub のリクエスト制限に達しました。しばらくしてから再試行してください。
+GitHub 更新请求失败（HTTP {0}）。	GitHub 更新要求失敗（HTTP {0}）。	The GitHub update request failed (HTTP {0}).	GitHub への更新要求に失敗しました（HTTP {0}）。
+无法连接 GitHub 更新服务或连接已超时。	無法連線至 GitHub 更新服務或連線逾時。	Could not connect to the GitHub update service, or the connection timed out.	GitHub の更新サービスに接続できなかったか、接続がタイムアウトしました。
+更新仓库地址无效。	更新存放庫網址無效。	The update repository address is invalid.	更新リポジトリのアドレスが無効です。
+更新下载跳转到了未受信任的地址。	更新下載重新導向到了未受信任的網址。	The update download redirected to an untrusted address.	更新のダウンロード先が信頼されていないアドレスに転送されました。
+GitHub 下载跳转缺少地址。	GitHub 下載重新導向缺少網址。	The GitHub download redirect has no address.	GitHub のダウンロード転送先アドレスがありません。
+GitHub 返回了意外的下载状态 {0}。	GitHub 傳回了意外的下載狀態 {0}。	GitHub returned an unexpected download status ({0}).	GitHub のダウンロードで予期しない応答が返されました（{0}）。
+GitHub 下载跳转次数过多。	GitHub 下載重新導向次數過多。	Too many redirects while downloading the update from GitHub.	GitHub の更新ダウンロードで転送回数が上限を超えました。
+读取更新文件失败。	讀取更新檔案失敗。	Could not read the update file.	更新ファイルを読み取れませんでした。
+更新下载大小不匹配。	更新下載大小不符。	The update download size does not match.	ダウンロードした更新ファイルのサイズが一致しません。
+无法写入更新，请检查目录权限和可用空间。	無法寫入更新，請檢查目錄權限和可用空間。	Could not write the update. Check folder permissions and disk space.	更新ファイルを書き込めませんでした。フォルダーのアクセス権とディスクの空き容量を確認してください。
+更新下载完整性校验失败，已保留当前版本。	更新下載完整性驗證失敗，已保留目前版本。	Update verification failed. The current version was kept.	更新ファイルの整合性検証に失敗しました。現在のバージョンを保持しました。
+无法将更新文件保存到磁盘。	無法將更新檔案儲存到磁碟。	Could not save the update file to disk.	更新ファイルをディスクに保存できませんでした。
+更新资产不是 Windows x64 可执行文件。	更新檔案不是 Windows x64 可執行檔案。	The update asset is not a Windows x64 executable.	更新ファイルは Windows x64 の実行ファイルではありません。
+GitHub 仓库发生跳转，请核对仓库名称。	GitHub 存放庫發生重新導向，請核對存放庫名稱。	The GitHub repository redirected the request. Check the repository name.	GitHub リポジトリからリダイレクトが返されました。リポジトリ名を確認してください。
+无法读取 GitHub 发行信息。	無法讀取 GitHub 發行資訊。	Could not read the GitHub release information.	GitHub のリリース情報を読み取れませんでした。
+当前程序版本无效。	目前程式版本無效。	The current program version is invalid.	現在のプログラムのバージョンが無効です。
+该版本未能正常启动，已恢复旧版。本次运行不会再次安装它。	此版本未能正常啟動，已恢復舊版。本次執行不會再次安裝它。	The update failed to start. The previous version was restored. This update will not be installed again during this session.	更新版を起動できなかったため、旧バージョンに戻しました。このセッション中は同じ更新を再インストールしません。
+无法定位当前程序。	無法定位目前程式。	Could not locate the current executable.	現在の実行ファイルが見つかりません。
+程序目录不可写，无法自动安装更新。	程式目錄不可寫，無法自動安裝更新。	The program folder is not writable. The update cannot be installed automatically.	プログラムのフォルダーに書き込めないため、更新を自動インストールできません。
+更新与程序目录不一致。	更新與程式目錄不一致。	The update and program directories do not match.	更新フォルダーとプログラムフォルダーが一致しません。
+无法创建更新助手通信事件。	無法建立更新輔助程式通訊事件。	Could not create the update helper’s communication event.	更新ヘルパーの通信用イベントを作成できませんでした。
+找不到 Windows 系统目录。	找不到 Windows 系統目錄。	Could not locate the Windows system directory.	Windows のシステムフォルダーが見つかりません。
+无法启动 Windows 更新助手。	無法啟動 Windows 更新輔助程式。	Could not start the Windows update helper.	Windows の更新ヘルパーを起動できませんでした。
+更新助手未能接手。请检查程序目录权限或 PowerShell 策略。	更新輔助程式未能接手。請檢查程式目錄權限或 PowerShell 原則。	The update helper did not take over. Check program-folder permissions and the PowerShell policy.	更新ヘルパーに引き継げませんでした。プログラムフォルダーのアクセス権と PowerShell のポリシーを確認してください。
+服务「{0}」：{1}	服務「{0}」：{1}	{0}: {1}	「{0}」：{1}

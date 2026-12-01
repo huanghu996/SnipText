@@ -1,0 +1,32 @@
+原文语言	原文語言	Source language	原文の言語
+目标语言	目標語言	Target language	翻訳先の言語
+交换语言	交換語言	Swap languages	言語を入れ替える
+翻译方向	翻譯方向	Translation direction	翻訳の方向
+简体中文	簡體中文	Simplified Chinese	中国語（簡体字）
+繁体中文	繁體中文	Traditional Chinese	中国語（繁体字）
+英语	英語	English	英語
+日语	日語	Japanese	日本語
+韩语	韓語	Korean	韓国語
+法语	法語	French	フランス語
+德语	德語	German	ドイツ語
+西班牙语	西班牙語	Spanish	スペイン語
+俄语	俄語	Russian	ロシア語
+简中	簡中	ZH-Hans	簡体字
+繁中	繁中	ZH-Hant	繁体字
+西语	西語	Spanish	スペイン語
+点击任意位置关闭	點選任意位置關閉	Click anywhere to close	どこかをクリックして閉じる
+滚动查看更多 · 点击任意位置关闭	捲動以顯示更多 · 點選任意位置關閉	Scroll for more · Click anywhere to close	スクロールして続きを表示 · どこかをクリックして閉じる
+点击其他位置关闭	點選其他位置關閉	Click elsewhere to close	ほかの場所をクリックして閉じる
+滚动查看更多 · 点击其他位置关闭	捲動以顯示更多 · 點選其他位置關閉	Scroll for more · Click elsewhere to close	スクロールして続きを表示 · ほかの場所をクリックして閉じる
+无法启用点击关闭结果窗。	無法啟用點選關閉結果視窗。	Click-to-close is unavailable for this result window.	結果ウィンドウをクリックで閉じる機能を有効にできません。
+无法创建结果悬浮窗。	無法建立結果浮動視窗。	Couldn’t create the result window.	結果ウィンドウを作成できません。
+无法打开结果悬浮窗。	無法開啟結果浮動視窗。	Couldn’t open the result window.	結果ウィンドウを開けません。
+无法显示结果文字。	無法顯示結果文字。	Couldn’t display the result text.	結果のテキストを表示できません。
+无法初始化结果悬浮窗。	無法初始化結果浮動視窗。	Couldn’t initialize the result window.	結果ウィンドウを初期化できません。
+已取消录制。	已取消錄製。	Shortcut recording canceled.	ショートカットの記録を取り消しました。
+未能录制，请手动输入快捷键。	無法錄製，請手動輸入快捷鍵。	Couldn’t start recording. Enter the shortcut manually.	記録を開始できません。ショートカットを直接入力してください。
+请按下并松开快捷键，按 Esc 取消。	請按下並放開快捷鍵，按 Esc 取消。	Press and release your shortcut. Press Esc to cancel.	ショートカットを押してから離してください。Esc で取り消します。
+快捷键已录制，保存后生效。	已錄製快捷鍵，儲存後生效。	Shortcut recorded. Save to apply it.	ショートカットを記録しました。保存すると反映されます。
+请使用字母、数字、空格、PrintScreen 或 F1–F24。按 Esc 取消。	請使用字母、數字、空白鍵、PrintScreen 或 F1–F24。按 Esc 取消。	Use a letter, number, Space, PrintScreen, or F1–F24. Esc cancels.	英数字、スペース、PrintScreen、F1～F24 を使用してください。Esc で取り消します。
+字母、数字和空格需要配合 Ctrl、Alt、Shift 或 Win。	字母、數字和空白鍵須搭配 Ctrl、Alt、Shift 或 Win。	For letters, numbers, or Space, hold Ctrl, Alt, Shift, or Win.	英数字やスペースを使うときは、Ctrl、Alt、Shift、Win のいずれかを押してください。
+录制已超时，可重新录制。	錄製已逾時，可以重新錄製。	Recording timed out. Select Record to try again.	記録がタイムアウトしました。もう一度「記録」を選んでください。

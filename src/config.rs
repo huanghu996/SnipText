@@ -29,6 +29,8 @@ pub const LANGUAGES: [(&str, &str); 6] = [
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Config {
+    #[serde(default = "previous_ui_language")]
+    pub ui_language: String,
     pub keys: [String; 3],
     pub toolbar_buttons: [bool; 5],
     pub screenshot_directory: Option<PathBuf>,
@@ -44,6 +46,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            ui_language: "system".into(),
             keys: ["Alt+A".into(), "Alt+S".into(), "Alt+Q".into()],
             toolbar_buttons: [true; 5],
             screenshot_directory: None,
@@ -56,6 +59,11 @@ impl Default for Config {
             update_repo: "huanghu996/SnipText".into(),
         }
     }
+}
+
+// Layouts saved before the interface language selector used Simplified Chinese.
+fn previous_ui_language() -> String {
+    "zh-Hans".into()
 }
 
 impl Config {
@@ -138,9 +146,12 @@ pub fn chords(cfg: &Config) -> Result<[Chord; 3], (usize, String)> {
         {
             return Err((
                 index,
-                format!(
-                    "「{}」和「{}」的快捷键重复了，请换一个。",
-                    ACTIONS[index], ACTIONS[other]
+                crate::i18n::format(
+                    "「{0}」和「{1}」的快捷键重复了，请换一个。",
+                    &[
+                        crate::i18n::tr(ACTIONS[index]),
+                        crate::i18n::tr(ACTIONS[other]),
+                    ],
                 ),
             ));
         }
@@ -303,8 +314,14 @@ mod tests {
     fn defaults_and_conflicts() {
         let mut cfg = Config::default();
         assert_eq!(cfg.language, "zh-Hans");
+        assert_eq!(cfg.ui_language, "system");
         let saved: Config = serde_json::from_str(r#"{"language":"en"}"#).unwrap();
         assert_eq!(saved.language, "en");
+        assert_eq!(saved.ui_language, "zh-Hans");
+        cfg.ui_language = "ja".into();
+        let restored = decode(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+        assert_eq!(restored.ui_language, "ja");
+        assert_eq!(restored.language, "zh-Hans");
         assert_eq!(chords(&cfg).unwrap().map(|c| c.key), [65, 83, 81]);
         cfg.keys[1] = " a + ALT ".into();
         assert_eq!(chords(&cfg).unwrap_err().0, 1);

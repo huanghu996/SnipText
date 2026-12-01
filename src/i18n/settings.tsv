@@ -1,0 +1,92 @@
+截图翻译助手	截圖翻譯助手	SnipText	SnipText
+截图翻译助手 · 设置	截圖翻譯助手 · 設定	SnipText · Settings	SnipText · 設定
+截图翻译助手 · 右键打开菜单	截圖翻譯助手 · 按右鍵開啟選單	SnipText · Right-click to open the menu	SnipText · 右クリックでメニューを開く
+设置	設定	Settings	設定
+设置…	設定…	Settings…	設定…
+关于与更新…	關於與更新…	About and updates…	アプリ情報と更新…
+退出	結束	Exit	終了
+OCR 并复制	OCR 並複製	Recognize and copy text	文字を認識してコピー
+截图翻译	截圖翻譯	Translate a screenshot	スクリーンショットを翻訳
+文字识别	文字辨識	Text recognition	文字認識
+启动	啟動	Startup	起動
+配置迁移	設定移轉	Backup	設定の移行
+通用	一般	General	一般
+关于我们	關於	About	アプリ情報
+中英文（默认）	中文與英文（預設）	Chinese and English (default)	中国語と英語（既定）
+英语专用	僅英文	English only	英語のみ
+繁體中文	繁體中文	Traditional Chinese	繁体字中国語
+日本語	日文	Japanese	日本語
+한국어	韓文	Korean	韓国語
+Русский	俄文	Russian	ロシア語
+识别语言	辨識語言	OCR language	認識言語
+正在检查文字识别…	正在檢查文字辨識…	Checking text recognition…	文字認識を確認中…
+检查并修复文字识别	檢查並修復文字辨識	Check and repair OCR	文字認識を確認・修復
+设置分类未能创建，请重新打开设置。	無法建立設定分類，請重新開啟設定。	Reopen Settings to load the categories.	設定を開き直して、カテゴリーを読み込んでください。
+设置窗口未能创建，请重新打开设置。	無法建立設定視窗，請重新開啟設定。	The settings window could not open. Please try again.	設定ウィンドウを開けませんでした。もう一度開いてください。
+截图快捷键	截圖快速鍵	Capture shortcut	撮影のショートカット
+录制	錄製	Record	記録
+截图保存位置	截圖儲存位置	Screenshot folder	スクリーンショットの保存先
+选择文件夹…	選擇資料夾…	Choose folder…	フォルダーを選択…
+恢复默认	還原預設	Use default	既定に戻す
+找不到系统下载文件夹，请选择文件夹。	找不到系統的下載資料夾，請選擇資料夾。	Downloads could not be found. Choose a folder.	ダウンロードフォルダーが見つかりません。保存先を選んでください。
+截图工具条按钮	截圖工具列按鈕	Screenshot toolbar buttons	撮影ツールバーのボタン
+完成	完成	Done	完了
+取消	取消	Cancel	キャンセル
+识别并复制快捷键	辨識並複製快速鍵	OCR and copy shortcut	文字認識とコピーのキー
+识别组件	辨識元件	OCR components	文字認識コンポーネント
+检查并修复	檢查並修復	Check and repair	確認して修復
+检查记录	檢查紀錄	Check log	確認ログ
+点击“检查并修复”可查看检查进度和结果。	按「檢查並修復」即可查看進度及結果。	Choose Check and repair to see progress and results.	「確認して修復」を押すと、進行状況と結果が表示されます。
+截图翻译快捷键	截圖翻譯快速鍵	Translation shortcut	翻訳のショートカット
+翻译模式	翻譯模式	Translation mode	翻訳モード
+按列表顺序翻译	依清單順序翻譯	Try services in order	一覧の順に試す
+仅用本地英译中	只用本機英譯中	Local English to Chinese only	ローカル英中翻訳のみ
+翻译服务（按顺序尝试）	翻譯服務（依序嘗試）	Translation services (in order)	翻訳サービス（上から順に使用）
+添加	新增	Add	追加
+删除	刪除	Delete	削除
+上移	上移	Up	上へ
+下移	下移	Down	下へ
+名称	名稱	Name	名前
+API 地址	API 位址	API URL	API URL
+模型	模型	Model	モデル
+API 密钥	API 金鑰	API key	API キー
+支持 Chat Completions 接口。服务无需密钥时可留空。	支援 Chat Completions 介面。若服務不需金鑰可留白。	Uses Chat Completions. Leave the key blank if your service does not require one.	Chat Completions 対応。キーが不要な場合は空欄にしてください。
+允许向此地址明文发送文字和密钥	允許以明文傳送文字及金鑰至此位址	Allow unencrypted text and keys for this URL	この URL への平文のテキスト・キー送信を許可
+测试 API	測試 API	Test API	API をテスト
+在这台电脑上将英语译成简体中文。无需网络或密钥。默认最后尝试，也可以上移优先使用。	在這部電腦上將英文譯成簡體中文，無需網路或金鑰。預設最後嘗試，也可上移優先使用。	Translates English into Simplified Chinese on this PC. No internet or key required. Move it up to try it earlier.	この PC で英語を簡体字中国語に翻訳します。インターネットやキーは不要です。順序を上げると先に使用します。
+未命名服务	未命名服務	Untitled service	無題のサービス
+新服务	新服務	New service	新しいサービス
+无法读取这项服务的密钥。可重新输入并保存。	無法讀取這項服務的金鑰。請重新輸入並儲存。	The key could not be read. Enter it again and save.	このサービスのキーを読み取れません。入力し直して保存してください。
+请输入模型名称后再测试。	請先輸入模型名稱再測試。	Enter a model name before testing.	モデル名を入力してからテストしてください。
+正在测试…	正在測試…	Testing…	テスト中…
+测试成功，服务已返回响应。	測試成功，服務已回應。	Test passed. The service responded.	テスト成功。サービスから応答がありました。
+登录 Windows 时启动	登入 Windows 時啟動	Start when I sign in to Windows	Windows サインイン時に起動
+Windows 启动项状态	Windows 啟動項目狀態	Windows startup status	Windows のスタートアップ状態
+正在读取启动项…	正在讀取啟動項目…	Reading startup status…	スタートアップの状態を確認中…
+修复启动项	修復啟動項目	Repair startup	起動設定を修復
+加密配置备份	加密設定備份	Encrypted settings backup	設定の暗号化バックアップ
+导出已保存的设置和 API 密钥，换机时用同一个密码导入。	匯出已儲存的設定與 API 金鑰。換機時請用相同密碼匯入。	Export your saved settings and API keys. Use the same password to import them on another PC.	保存済みの設定と API キーを書き出します。別の PC で読み込む際は同じパスワードを使用します。
+备份密码	備份密碼	Backup password	バックアップパスワード
+导出加密配置…	匯出加密設定…	Export backup…	バックアップを書き出す…
+导入加密配置…	匯入加密設定…	Import backup…	バックアップを読み込む…
+导入后可切换分类核对，点击“保存设置”后生效。	匯入後可切換分類核對，按「儲存設定」即會生效。	Review the imported settings, then choose Save settings to apply them.	読み込んだ内容を各カテゴリーで確認し、「設定を保存」を押して適用してください。
+界面语言	介面語言	Display language	表示言語
+跟随系统	跟隨系統	Use system language	システムの言語を使用
+保存后，设置和托盘菜单会使用所选语言。	儲存後，設定與系統匣選單將使用所選語言。	Save to use this language in Settings and the tray menu.	保存すると、設定とトレイメニューに選んだ言語が反映されます。
+作者	作者	by	作者
+作者 GitHub 主页	作者 GitHub 首頁	Author on GitHub	作者の GitHub
+SnipText 项目仓库	SnipText 專案儲存庫	SnipText repository	プロジェクトの GitHub
+软件更新	軟體更新	Software updates	ソフトウェア更新
+启动时和每 24 小时检查更新，空闲时自动安装	啟動時及每 24 小時檢查更新，閒置時自動安裝	Check at startup and every 24 hours. Install updates when idle.	起動時と 24 時間ごとに更新を確認し、待機中に自動でインストール
+GitHub 更新仓库	GitHub 更新儲存庫	Update repository	更新先リポジトリ
+立即检查	立即檢查	Check now	今すぐ確認
+开源组件	開源元件	Open-source components	オープンソース
+第三方许可	第三方授權	Licenses	ライセンス
+截图与界面　XCap 采集屏幕，windows-rs 调用系统接口。	截圖與介面　XCap 擷取畫面，windows-rs 呼叫系統介面。	Capture and UI: XCap captures the screen. windows-rs provides Windows API access.	撮影と表示　XCap が画面を取り込み、windows-rs が Windows API を呼び出します。
+文字识别　RapidOCR-json 运行 PaddleOCR 模型，ONNX Runtime 推理，OpenCV 处理图像。	文字辨識　RapidOCR-json 執行 PaddleOCR 模型，ONNX Runtime 負責推論，OpenCV 處理影像。	Text recognition: RapidOCR-json runs PaddleOCR models using ONNX Runtime for inference and OpenCV for image processing.	文字認識　RapidOCR-json が PaddleOCR モデルを実行し、ONNX Runtime が推論、OpenCV が画像処理を行います。
+本地翻译　Argos 分发 OPUS-MT 英中模型，CTranslate2 推理，SentencePiece 分词，pySBD 分句。	本機翻譯　Argos 提供 OPUS-MT 英中模型；CTranslate2 負責推論，SentencePiece 切詞，pySBD 斷句。	Local translation: Argos distributes the OPUS-MT English-to-Chinese model. CTranslate2 runs it, SentencePiece tokenizes text, and pySBD splits sentences.	ローカル翻訳　Argos が配布する OPUS-MT 英中モデルを CTranslate2 で実行します。SentencePiece がトークン化し、pySBD が文に分割します。
+配置备份　ring 加密并验证配置备份。	設定備份　ring 加密並驗證設定備份。	Backups: ring encrypts and authenticates settings backups.	設定のバックアップ　ring がバックアップを暗号化し、完全性を検証します。
+找不到第三方许可索引，请在完整安装目录中打开 THIRD-PARTY-NOTICES.txt。	找不到第三方授權索引，請在完整安裝目錄中開啟 THIRD-PARTY-NOTICES.txt。	Open THIRD-PARTY-NOTICES.txt in the full installation folder to view third-party licenses.	ライセンス一覧が見つかりません。完全版のインストール先にある THIRD-PARTY-NOTICES.txt を開いてください。
+请在安装目录中打开 THIRD-PARTY-NOTICES.txt 查看许可索引。	請在安裝目錄中開啟 THIRD-PARTY-NOTICES.txt 查看授權索引。	Open THIRD-PARTY-NOTICES.txt in the installation folder to see the license index.	インストール先の THIRD-PARTY-NOTICES.txt を開くと、ライセンス一覧を確認できます。
+无法打开浏览器，请检查默认浏览器设置。	無法開啟瀏覽器，請檢查預設瀏覽器設定。	Your browser could not open. Check the default browser setting.	ブラウザーを開けません。既定のブラウザー設定を確認してください。
+保存设置	儲存設定	Save settings	設定を保存
