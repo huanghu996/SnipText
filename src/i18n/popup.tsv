@@ -31,3 +31,12 @@
 字母、数字和空格需要配合 Ctrl、Alt、Shift 或 Win。	字母、數字和空白鍵須搭配 Ctrl、Alt、Shift 或 Win。	For letters, numbers, or Space, hold Ctrl, Alt, Shift, or Win.	英数字やスペースを使うときは、Ctrl、Alt、Shift、Win のいずれかを押してください。
 录制已超时，可重新录制。	錄製已逾時，可以重新錄製。	Recording timed out. Select Record to try again.	記録がタイムアウトしました。もう一度「記録」を選んでください。
 本地译文 · 等待在线结果	本機譯文 · 等候線上結果	Local preview · Waiting for online result	ローカル訳 · オンライン翻訳の結果を待機中
+复制文字	複製文字	Copy text	文字をコピー
+复制原文	複製原文	Copy original	原文をコピー
+复制译文	複製譯文	Copy translation	訳文をコピー
+复制	複製	Copy	コピー
+翻译操作	翻譯操作	Translation actions	翻訳の操作
+已复制	已複製	Copied	コピー済み
+请重试	請重試	Retry	再試行
+已复制到剪贴板	已複製到剪貼簿	Copied to clipboard	クリップボードにコピーしました
+未能复制，请再试一次	無法複製，請再試一次	Couldn’t copy. Try again.	コピーできませんでした。もう一度お試しください

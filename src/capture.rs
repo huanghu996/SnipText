@@ -871,12 +871,18 @@ pub fn copy_image(crop: &Crop) -> Result<(), String> {
     set_clipboard(CF_DIB as u32, len, None, |data| fill_dib(crop, data)).map(|_| ())
 }
 
-pub fn copy_text(text: &str, expected: u32) -> Result<ClipboardWrite, String> {
+// An explicit button click replaces the clipboard, including anything copied
+// after the initial OCR. Automatic copying checks the original sequence.
+pub fn copy_text_now(text: &str) -> Result<(), String> {
+    copy_text(text, None).map(|_| ())
+}
+
+pub fn copy_text(text: &str, expected: Option<u32>) -> Result<ClipboardWrite, String> {
     let units = crate::config::multiline_wide(text);
     set_clipboard(
         CF_UNICODETEXT as u32,
         units.len() * 2,
-        Some(expected),
+        expected,
         |data| unsafe {
             copy_nonoverlapping(units.as_ptr().cast::<u8>(), data.as_mut_ptr(), data.len());
         },

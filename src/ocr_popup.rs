@@ -23,6 +23,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 const BODY: usize = 101;
 const HINT: usize = 102;
 const CLICK_AWAY: u32 = WM_APP + 0x342;
+const COPY_FEEDBACK_TIMER: usize = 2;
 pub const LANGUAGE_CHANGED: u32 = WM_APP + 0x343;
 pub const POPUP_CLOSED: u32 = WM_APP + 0x344;
 static NEXT_MOUSE_TOKEN: AtomicUsize = AtomicUsize::new(1);
@@ -37,6 +38,8 @@ struct State {
     closed: RefCell<Arc<AtomicBool>>,
     languages: LanguageControls,
     local_preview: Cell<bool>,
+    hint_caption: RefCell<String>,
+    ocr_copy_notice: Cell<bool>,
     hwnd: Cell<HWND>,
     body: Cell<HWND>,
     hint: Cell<HWND>,
@@ -117,10 +120,9 @@ unsafe extern "system" fn mouse_click_hook(code: i32, wp: WPARAM, lp: LPARAM) ->
         MOUSE_WATCH.with(|slot| {
             if let Some(mut watch) = slot.get().filter(|watch| !watch.pending) {
                 let state = unsafe { GetWindowLongPtrW(watch.hwnd, GWLP_USERDATA) as *const State };
-                if !state.is_null() && unsafe { (*state).languages.pair.get().is_some() } && lp != 0
-                {
-                    let target = unsafe { WindowFromPoint((*(lp as *const MSLLHOOKSTRUCT)).pt) };
-                    if unsafe { (*state).languages.is_interactive(target) } {
+                if !state.is_null() && lp != 0 {
+                    let point = unsafe { (*(lp as *const MSLLHOOKSTRUCT)).pt };
+                    if unsafe { (*state).languages.is_interactive(watch.hwnd, point) } {
                         return;
                     }
                 }
@@ -219,14 +221,22 @@ fn dismiss_message(message: u32) -> bool {
 }
 
 impl ResultPopup {
-    pub fn show(owner: HWND, anchor: RECT, title: &str, text: &str) -> Result<Self, String> {
+    pub fn show(
+        owner: HWND,
+        anchor: RECT,
+        title: &str,
+        text: &str,
+        translate: bool,
+    ) -> Result<Self, String> {
         let anchor = ordered(anchor);
         let state = Box::new(State {
             mouse_token: NEXT_MOUSE_TOKEN.fetch_add(1, Ordering::Relaxed),
             owner,
             closed: RefCell::new(Arc::new(AtomicBool::new(false))),
-            languages: LanguageControls::new(),
+            languages: LanguageControls::new(translate),
             local_preview: Cell::new(false),
+            hint_caption: RefCell::default(),
+            ocr_copy_notice: Cell::new(false),
             hwnd: Cell::new(null_mut()),
             body: Cell::new(null_mut()),
             hint: Cell::new(null_mut()),
@@ -309,6 +319,9 @@ impl ResultPopup {
             }
             popup.state.body.set(body);
             popup.state.hint.set(hint);
+            if !popup.state.languages.prepare(hwnd) {
+                return Err(tr("无法初始化结果悬浮窗。").into());
+            }
             for child in [body, hint] {
                 if SetWindowSubclass(child, Some(child_proc), 1, hwnd as usize) == 0 {
                     return Err(tr("无法初始化结果悬浮窗。").into());
@@ -341,10 +354,15 @@ impl ResultPopup {
     }
 
     pub fn set_language_pair(&self, pair: LanguagePair) {
-        if self.is_open() && unsafe { self.state.languages.prepare(self.state.hwnd.get()) } {
-            self.state.languages.pair.set(Some(pair));
+        if self.is_open() && self.state.languages.translate {
+            let first = self.state.languages.pair.replace(Some(pair)).is_none();
             self.state.languages.update_labels();
             self.state.arrange(false);
+            if first {
+                unsafe {
+                    self.state.languages.update_open_menu(&self.state);
+                }
+            }
         }
     }
 
@@ -352,29 +370,45 @@ impl ResultPopup {
         !self.state.hwnd.get().is_null()
     }
 
+    pub fn set_source(&self, source: Arc<str>) {
+        if self.is_open() {
+            self.state
+                .languages
+                .source
+                .replace((!source.is_empty()).then_some(source));
+            self.state.languages.refresh_copy();
+        }
+    }
+    pub fn source(&self) -> Option<Arc<str>> {
+        self.state.languages.source.borrow().clone()
+    }
+
     /// Background work may finish after the user dismissed the window.
     pub fn set_text(&self, text: &str) -> bool {
-        self.set_result(text, false)
+        self.state.ocr_copy_notice.set(
+            !self.state.languages.translate
+                && self
+                    .state
+                    .languages
+                    .source
+                    .borrow()
+                    .as_deref()
+                    .is_some_and(|source| source != text),
+        );
+        self.state.write_body(text) && self.finish_result(None, false)
     }
 
-    pub fn set_local_preview(&self, text: &str) -> bool {
-        self.set_result(text, true)
+    pub fn set_local_preview(&self, text: String) -> bool {
+        self.state.write_body(&text) && self.finish_result(Some(text), true)
     }
 
-    fn set_result(&self, text: &str, preview: bool) -> bool {
-        if !self.is_open() {
-            return false;
-        }
-        let content = crate::config::multiline_wide(text);
-        unsafe {
-            if SetWindowTextW(self.state.body.get(), content.as_ptr()) == 0 {
-                return false;
-            }
-            SendMessageW(self.state.body.get(), EM_SETSEL, 0, 0);
-            SendMessageW(self.state.body.get(), EM_LINESCROLL, 0, -i32::MAX as isize);
-        }
-        self.state.wheel.set(0);
+    pub fn set_translation(&self, text: String) -> bool {
+        self.state.write_body(&text) && self.finish_result(Some(text), false)
+    }
+
+    fn finish_result(&self, translation: Option<String>, preview: bool) -> bool {
         self.state.local_preview.set(preview);
+        self.state.languages.replace_translation(translation);
         // Recompute each result from the original selection, so a shorter
         // translation can give the extra screen space back.
         self.state.arrange(self.state.dpi.get() == 0)
@@ -537,6 +571,22 @@ unsafe fn replace_font(window: HWND, slot: &Cell<HFONT>, font: HFONT) {
 }
 
 impl State {
+    fn write_body(&self, text: &str) -> bool {
+        let body = self.body.get();
+        if body.is_null() {
+            return false;
+        }
+        let content = crate::config::multiline_wide(text);
+        unsafe {
+            if SetWindowTextW(body, content.as_ptr()) == 0 {
+                return false;
+            }
+            SendMessageW(body, EM_SETSEL, 0, 0);
+            SendMessageW(body, EM_LINESCROLL, 0, -i32::MAX as isize);
+        }
+        self.wheel.set(0);
+        true
+    }
     fn fonts(&self, dpi: u32, client_height: i32) {
         // Reserve a pixel so the multiline EDIT can display one complete line.
         let limit = (client_height - 1).clamp(1, px(32, dpi));
@@ -590,6 +640,9 @@ impl State {
 
     unsafe fn measure(&self, client: RECT, dpi: u32) -> MeasuredContent {
         let body = self.body.get();
+        if self.dpi.get() != dpi {
+            self.fonts(dpi, size(client).1);
+        }
         let area = self.languages.layout(client, dpi, self.hint_font.get());
         let (width, height) = size(area);
         self.fonts(dpi, height);
@@ -750,17 +803,8 @@ impl State {
             ShowScrollBar(body, SB_VERT, (parts.scrollbar_fits && overflows) as i32);
             if let Some(hint) = parts.hint {
                 let (width, height) = size(hint);
-                let (brief, scrolling) = if self.languages.pair.get().is_some() {
-                    (
-                        tr("点击其他位置关闭"),
-                        tr("滚动查看更多 · 点击其他位置关闭"),
-                    )
-                } else {
-                    (
-                        tr("点击任意位置关闭"),
-                        tr("滚动查看更多 · 点击任意位置关闭"),
-                    )
-                };
+                let brief = tr("点击其他位置关闭");
+                let scrolling = tr("滚动查看更多 · 点击其他位置关闭");
                 let caption = if self.local_preview.get() {
                     tr("本地译文 · 等待在线结果")
                 } else if overflows && label_width(hwnd, self.hint_font.get(), scrolling) <= width {
@@ -768,7 +812,8 @@ impl State {
                 } else {
                     brief
                 };
-                SetWindowTextW(self.hint.get(), crate::config::wide(caption).as_ptr());
+                self.hint_caption.replace(caption.to_owned());
+                self.refresh_hint();
                 SetWindowPos(
                     self.hint.get(),
                     null_mut(),
@@ -815,6 +860,18 @@ impl State {
             );
         }
     }
+
+    fn refresh_hint(&self) {
+        let ordinary = self.hint_caption.borrow();
+        let caption = match self.languages.feedback.get() {
+            Some((_, true)) => tr("已复制到剪贴板"),
+            Some((_, false)) => tr("未能复制，请再试一次"),
+            None => &ordinary,
+        };
+        unsafe {
+            SetWindowTextW(self.hint.get(), crate::config::wide(caption).as_ptr());
+        }
+    }
 }
 
 unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -835,6 +892,13 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                 state.languages.command(state, wp & 0xffff);
                 0
             }
+            WM_TIMER if wp == COPY_FEEDBACK_TIMER => {
+                KillTimer(hwnd, wp);
+                state.languages.feedback.set(None);
+                state.languages.refresh_copy();
+                state.refresh_hint();
+                0
+            }
             CLICK_AWAY if wp == state.mouse_token => {
                 DestroyWindow(hwnd);
                 0
@@ -844,6 +908,29 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                 0
             }
             _ if dismiss_message(msg) || (msg == WM_KEYDOWN && wp == VK_ESCAPE as usize) => {
+                if matches!(
+                    msg,
+                    WM_POINTERDOWN
+                        | WM_LBUTTONDOWN
+                        | WM_RBUTTONDOWN
+                        | WM_MBUTTONDOWN
+                        | WM_XBUTTONDOWN
+                        | WM_LBUTTONDBLCLK
+                        | WM_RBUTTONDBLCLK
+                        | WM_MBUTTONDBLCLK
+                        | WM_XBUTTONDBLCLK
+                ) {
+                    let mut point = POINT {
+                        x: lp as i16 as i32,
+                        y: (lp >> 16) as i16 as i32,
+                    };
+                    if msg == WM_POINTERDOWN {
+                        ScreenToClient(hwnd, &mut point);
+                    }
+                    if state.languages.child_at(hwnd, point) {
+                        return 0;
+                    }
+                }
                 DestroyWindow(hwnd);
                 0
             }
@@ -873,6 +960,8 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             WM_NCDESTROY => {
                 state.closed.borrow().store(true, Ordering::Release);
                 state.languages.close_menu();
+                state.languages.source.take();
+                state.languages.translation.take();
                 stop_mouse_watch(hwnd, state.mouse_token);
                 state.hwnd.set(null_mut());
                 state.body.set(null_mut());

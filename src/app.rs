@@ -150,7 +150,6 @@ struct App {
     service_test_running: bool,
     pending_service_test: Option<(Arc<AtomicBool>, config::OnlineService, String)>,
     result_popup: Option<(u64, ResultPopup)>,
-    translation_source: Option<Arc<str>>,
     pending_translation: Option<TranslationRequest>,
     local_preview: Option<translate::LocalPreview>,
     translation_workers: usize,
@@ -305,7 +304,6 @@ impl App {
         // Hide the previous result before the desktop is frozen for the next selection.
         self.cancel_local_preview();
         self.result_popup.take();
-        self.translation_source.take();
         self.pending_translation.take();
         let selection = if index == 0 {
             let [copy, cancel, save, ocr, translate] = self.cfg.toolbar_buttons;
@@ -377,6 +375,7 @@ impl App {
             area,
             crate::i18n::tr(title),
             crate::i18n::tr(status),
+            translate,
         ) {
             Ok(popup) => self.result_popup = Some((token, popup)),
             Err(error) if translate => {
@@ -411,20 +410,18 @@ impl App {
             &source,
             ocr_language,
         ));
-        self.translation_source = Some(Arc::from(source));
+        popup.set_source(Arc::from(source));
         self.request_translation(token);
     }
     fn request_translation(&mut self, token: u64) {
-        let (Some(popup), Some(source)) = (self.active_popup(token), &self.translation_source)
-        else {
+        let Some(popup) = self.active_popup(token) else {
             return;
         };
-        let Some(pair) = popup.language_pair() else {
+        let (Some(pair), Some(source)) = (popup.language_pair(), popup.source()) else {
             return;
         };
         popup.set_text(crate::i18n::tr("正在翻译…"));
         let cancelled = popup.closed_flag();
-        let source = Arc::clone(source);
         self.cancel_local_preview();
         let preview_token = Arc::clone(&cancelled);
         self.local_preview = translate::LocalPreview::schedule(
@@ -446,6 +443,38 @@ impl App {
     fn cancel_local_preview(&mut self) {
         if let Some(preview) = self.local_preview.take() {
             preview.cancel();
+        }
+    }
+
+    fn finish_ocr(&self, token: u64, expected: u32, result: Result<String, String>) {
+        let popup = self.active_popup(token);
+        let text = match result {
+            Ok(text) => text,
+            Err(error) => {
+                if let Some(popup) = popup {
+                    popup.set_text(&crate::i18n::message(&error));
+                } else if self.result_popup.is_none() {
+                    self.report(&error);
+                }
+                return;
+            }
+        };
+        let notice = match capture::copy_text(&text, Some(expected)) {
+            Ok(capture::ClipboardWrite::Copied) => None,
+            Ok(capture::ClipboardWrite::Changed) => Some("已保留刚复制的内容。识别结果如下。"),
+            Err(_) => Some("剪贴板正忙，文字未复制。"),
+        };
+        if let Some(popup) = popup {
+            // The clipboard warning belongs to the display, not the OCR source.
+            let source: Arc<str> = text.into();
+            popup.set_source(Arc::clone(&source));
+            if let Some(notice) = notice {
+                popup.set_text(&format!("{}\r\n\r\n{source}", crate::i18n::tr(notice)));
+            } else {
+                popup.set_text(&source);
+            }
+        } else if self.result_popup.is_none() {
+            self.report(notice.unwrap_or("识别文字已复制。"));
         }
     }
     fn run_pending_translation(&mut self) {
@@ -851,32 +880,7 @@ impl App {
             Event::Recognized(token, clipboard_at_selection, language, out) => {
                 self.busy = false;
                 if let Some(expected) = clipboard_at_selection {
-                    let (message, fallback) = match out {
-                        Ok(text) => match capture::copy_text(&text, expected) {
-                            Ok(capture::ClipboardWrite::Copied) => (text, "识别文字已复制。"),
-                            other => {
-                                let notice =
-                                    if matches!(other, Ok(capture::ClipboardWrite::Changed)) {
-                                        "已保留刚复制的内容。识别结果如下。"
-                                    } else {
-                                        "剪贴板正忙，文字未复制。"
-                                    };
-                                (format!("{}\r\n\r\n{text}", crate::i18n::tr(notice)), notice)
-                            }
-                        },
-                        Err(e) => (crate::i18n::message(&e), ""),
-                    };
-                    match self.result_popup.as_mut() {
-                        Some((id, popup)) if *id == token => {
-                            popup.set_text(&message);
-                        }
-                        None => self.report(if fallback.is_empty() {
-                            &message
-                        } else {
-                            fallback
-                        }),
-                        _ => (),
-                    }
+                    self.finish_ocr(token, expected, out);
                 } else {
                     match out {
                         Ok(source) => self.translate_recognized_text(token, source, &language),
@@ -902,7 +906,6 @@ impl App {
                     .is_some_and(|(_, popup)| popup.identity() == identity)
                 {
                     self.cancel_local_preview();
-                    self.translation_source.take();
                     self.pending_translation.take();
                 }
             }
@@ -910,7 +913,7 @@ impl App {
                 if self.local_preview.is_some() && !cancelled.load(Ordering::Acquire) {
                     if let Some(popup) = self.active_popup(token) {
                         if Arc::ptr_eq(&cancelled, &popup.closed_flag()) {
-                            popup.set_local_preview(&text);
+                            popup.set_local_preview(text);
                         }
                     }
                 }
@@ -919,7 +922,14 @@ impl App {
                 self.translation_workers -= 1;
                 if !cancelled.load(Ordering::Acquire) {
                     if let Some(popup) = self.active_popup(token) {
-                        popup.set_text(&out.unwrap_or_else(|error| crate::i18n::message(&error)));
+                        match out {
+                            Ok(text) => {
+                                popup.set_translation(text);
+                            }
+                            Err(error) => {
+                                popup.set_text(&crate::i18n::message(&error));
+                            }
+                        }
                         self.cancel_local_preview();
                     }
                 }
@@ -967,7 +977,6 @@ pub fn run() -> Result<(), String> {
             service_test_running: false,
             pending_service_test: None,
             result_popup: None,
-            translation_source: None,
             pending_translation: None,
             local_preview: None,
             translation_workers: 0,

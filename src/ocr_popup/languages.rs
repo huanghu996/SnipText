@@ -1,15 +1,19 @@
 use super::*;
 use crate::translate::{Language, LanguagePair};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, GetCapture, ReleaseCapture, SetCapture,
+};
 
 const SOURCE: usize = 103;
 const SWAP: usize = 104;
 const TARGET: usize = 105;
 const MORE: usize = 106;
+const COPY_SOURCE: usize = 107;
+const COPY_TRANSLATION: usize = 108;
 const CHOICE: usize = 1000;
 
 pub(super) fn is_action(id: usize) -> bool {
-    (SOURCE..=MORE).contains(&id)
+    (SOURCE..=COPY_TRANSLATION).contains(&id)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -20,33 +24,43 @@ enum Menu {
 }
 
 pub(super) struct LanguageControls {
+    pub translate: bool,
+    pub source: RefCell<Option<Arc<str>>>,
+    pub translation: RefCell<Option<std::rc::Rc<String>>>,
+    pub feedback: Cell<Option<(usize, bool)>>,
+    compact_copy: Cell<bool>,
     pub pair: Cell<Option<LanguagePair>>,
     pub revision: Cell<usize>,
-    buttons: Cell<[HWND; 4]>,
+    buttons: Cell<[HWND; 6]>,
     menu: Cell<HWND>,
     kind: Cell<Menu>,
 }
 
 impl LanguageControls {
-    pub fn new() -> Self {
+    pub fn new(translate: bool) -> Self {
         Self {
+            translate,
+            source: RefCell::default(),
+            translation: RefCell::default(),
+            feedback: Cell::new(None),
+            compact_copy: Cell::new(false),
             pair: Cell::new(None),
             revision: Cell::new(0),
-            buttons: Cell::new([null_mut(); 4]),
+            buttons: Cell::new([null_mut(); 6]),
             menu: Cell::new(null_mut()),
             kind: Cell::new(Menu::More),
         }
     }
 
     pub unsafe fn prepare(&self, parent: HWND) -> bool {
-        if !self.buttons.get()[0].is_null() {
-            return true;
-        }
-        let mut buttons = [null_mut(); 4];
-        for (index, id) in [SOURCE, SWAP, TARGET, MORE].into_iter().enumerate() {
+        let mut buttons: [HWND; 6] = [null_mut(); 6];
+        for (index, id) in (SOURCE..=COPY_TRANSLATION).enumerate() {
+            if !self.translate && id != COPY_SOURCE {
+                continue;
+            }
             let h = button(parent, id, "", 0);
             if h.is_null() {
-                for &h in &buttons[..index] {
+                for &h in buttons[..index].iter().filter(|h| !h.is_null()) {
                     DestroyWindow(h);
                 }
                 return false;
@@ -54,6 +68,10 @@ impl LanguageControls {
             buttons[index] = h;
         }
         self.buttons.set(buttons);
+        if self.translate {
+            set_label(buttons[3], "⋯");
+        }
+        self.refresh_copy();
         true
     }
 
@@ -61,16 +79,98 @@ impl LanguageControls {
         let Some(pair) = self.pair.get() else {
             return;
         };
-        let [source, swap, target, more] = self.buttons.get();
+        let [source, swap, target, ..] = self.buttons.get();
         set_label(source, &Self::caption(pair.source));
         set_label(swap, "⇄");
         set_label(target, &Self::caption(pair.target));
-        set_label(more, "⋯");
+    }
+
+    fn copy_name(&self, id: usize) -> &'static str {
+        tr(if id == COPY_TRANSLATION {
+            "复制译文"
+        } else if self.translate {
+            "复制原文"
+        } else {
+            "复制文字"
+        })
+    }
+    pub fn refresh_copy(&self) {
+        let active = self.feedback.get();
+        for (id, available) in [
+            (COPY_SOURCE, self.source.borrow().is_some()),
+            (COPY_TRANSLATION, self.translation.borrow().is_some()),
+        ] {
+            let button = self.buttons.get()[id - SOURCE];
+            if button.is_null() {
+                continue;
+            }
+            let normal = self.copy_name(id);
+            let compact = self.compact_copy.get() && !self.translate;
+            let feedback = active.filter(|&(used, _)| used == id).map(|(_, ok)| {
+                if ok {
+                    tr("已复制")
+                } else {
+                    tr("请重试")
+                }
+            });
+            set_label(
+                button,
+                feedback.unwrap_or(if compact { tr("复制") } else { normal }),
+            );
+            unsafe {
+                EnableWindow(button, available as i32);
+                if !self.menu.get().is_null() {
+                    let row = GetDlgItem(self.menu.get(), id as i32);
+                    if !row.is_null() {
+                        EnableWindow(row, available as i32);
+                        set_label(row, feedback.unwrap_or(normal));
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn replace_translation(&self, text: Option<String>) {
+        self.translation
+            .replace(text.filter(|s| !s.is_empty()).map(std::rc::Rc::new));
+        // A successful copy describes the previous displayed translation.
+        if self
+            .feedback
+            .get()
+            .is_some_and(|(action, _)| action == COPY_TRANSLATION)
+        {
+            self.feedback.set(None);
+        }
+        self.refresh_copy();
+    }
+
+    unsafe fn copy(&self, state: &State, id: usize) {
+        let result = if id == COPY_SOURCE {
+            let source = self.source.borrow().clone();
+            source.map(|text| {
+                let result = crate::capture::copy_text_now(&text);
+                if result.is_ok() && state.ocr_copy_notice.replace(false) && state.write_body(&text)
+                {
+                    state.arrange(false);
+                }
+                result
+            })
+        } else {
+            let translation = self.translation.borrow().clone();
+            translation.map(|text| crate::capture::copy_text_now(&text))
+        };
+        let Some(result) = result else {
+            return;
+        };
+        self.feedback.set(Some((id, result.is_ok())));
+        self.refresh_copy();
+        state.refresh_hint();
+        SetTimer(state.hwnd.get(), COPY_FEEDBACK_TIMER, 1800, None);
     }
 
     pub unsafe fn apply_font(&self, font: HFONT) {
-        if self.pair.get().is_some() && !font.is_null() {
-            for button in self.buttons.get() {
+        if !font.is_null() {
+            for button in self.buttons.get().into_iter().filter(|h| !h.is_null()) {
                 SendMessageW(button, WM_SETFONT, font as WPARAM, 0);
             }
         }
@@ -81,17 +181,28 @@ impl LanguageControls {
     }
 
     pub unsafe fn layout(&self, client: RECT, dpi: u32, font: HFONT) -> RECT {
-        let Some(pair) = self.pair.get() else {
-            return client;
-        };
-        let window = self.buttons.get()[0];
-        let label = [pair.source, pair.target]
-            .iter()
-            .map(|&lang| label_width(window, font, &Self::caption(lang)) + px(12, dpi))
-            .max()
-            .unwrap_or_default();
-        let (controls, text) = geometry(client, dpi, label);
+        let window = self.buttons.get()[4];
+        let pair = self.pair.get();
+        let language_width = pair.map(|pair| {
+            [pair.source, pair.target]
+                .into_iter()
+                .map(|lang| label_width(window, font, &Self::caption(lang)))
+                .max()
+                .unwrap_or(0)
+                + px(12, dpi)
+        });
+        let copy_sizes = [COPY_SOURCE, COPY_TRANSLATION]
+            .map(|id| label_width(window, font, self.copy_name(id)) + px(16, dpi));
+        let (controls, text) = geometry(client, dpi, self.translate, language_width, copy_sizes);
+        let compact =
+            !self.translate && controls[4].is_some_and(|r| r.right - r.left < copy_sizes[0]);
+        if self.compact_copy.replace(compact) != compact {
+            self.refresh_copy();
+        }
         for (button, bounds) in self.buttons.get().into_iter().zip(controls) {
+            if button.is_null() {
+                continue;
+            }
             if let Some(r) = bounds {
                 let (w, h) = size(r);
                 SetWindowPos(
@@ -110,19 +221,35 @@ impl LanguageControls {
         text
     }
 
-    pub unsafe fn is_interactive(&self, target: HWND) -> bool {
+    pub unsafe fn child_at(&self, window: HWND, point: POINT) -> bool {
+        let child = ChildWindowFromPointEx(window, point, CWP_SKIPINVISIBLE);
+        !child.is_null() && self.buttons.get().contains(&child)
+    }
+
+    pub unsafe fn is_interactive(&self, window: HWND, mut point: POINT) -> bool {
+        let target = WindowFromPoint(point);
         if target.is_null() {
             return false;
         }
         let menu = self.menu.get();
         self.buttons.get().contains(&target)
             || (!menu.is_null() && (target == menu || IsChild(menu, target) != 0))
+            || (target == window
+                && ScreenToClient(window, &mut point) != 0
+                && self.child_at(window, point))
     }
 
     pub unsafe fn close_menu(&self) {
         let menu = self.menu.replace(null_mut());
         if !menu.is_null() {
             DestroyWindow(menu);
+        }
+    }
+
+    pub unsafe fn update_open_menu(&self, state: &State) {
+        if !self.menu.get().is_null() && self.kind.get() == Menu::More {
+            self.close_menu();
+            self.open_menu(state, Menu::More);
         }
     }
 
@@ -133,6 +260,7 @@ impl LanguageControls {
         }
         let old = state.closed.replace(Arc::new(AtomicBool::new(false)));
         old.store(true, Ordering::Release);
+        self.replace_translation(None);
         self.update_labels();
         state.arrange(false);
         let revision = self.revision.get().wrapping_add(1);
@@ -148,14 +276,16 @@ impl LanguageControls {
     }
 
     pub unsafe fn command(&self, state: &State, id: usize) {
-        let Some(pair) = self.pair.get() else {
-            return;
-        };
         match id {
-            SWAP => self.change(state, pair.reversed()),
+            SWAP => {
+                if let Some(pair) = self.pair.get() {
+                    self.change(state, pair.reversed());
+                }
+            }
             SOURCE => self.open_menu(state, Menu::Source),
             TARGET => self.open_menu(state, Menu::Target),
             MORE => self.open_menu(state, Menu::More),
+            COPY_SOURCE | COPY_TRANSLATION => self.copy(state, id),
             _ => (),
         }
     }
@@ -235,9 +365,7 @@ impl LanguageControls {
         if already_open {
             return;
         }
-        let Some(pair) = self.pair.get() else {
-            return;
-        };
+        let pair = self.pair.get();
         let Some((anchor, a, work)) = self.menu_anchor(kind) else {
             return;
         };
@@ -254,21 +382,30 @@ impl LanguageControls {
             return;
         }
         let (title, items) = match kind {
-            Menu::More => (
-                tr("翻译方向"),
-                vec![
-                    (
-                        SOURCE,
-                        format!("{}  ·  {}", tr("原文语言"), tr(pair.source.label())),
-                    ),
-                    (SWAP, format!("⇄  {}", tr("交换语言"))),
-                    (
-                        TARGET,
-                        format!("{}  ·  {}", tr("目标语言"), tr(pair.target.label())),
-                    ),
-                ],
-            ),
+            Menu::More => {
+                let mut items = Vec::new();
+                if let Some(pair) = pair {
+                    items.extend([
+                        (
+                            SOURCE,
+                            format!("{}  ·  {}", tr("原文语言"), tr(pair.source.label())),
+                        ),
+                        (SWAP, format!("⇄  {}", tr("交换语言"))),
+                        (
+                            TARGET,
+                            format!("{}  ·  {}", tr("目标语言"), tr(pair.target.label())),
+                        ),
+                    ]);
+                }
+                items.extend(
+                    [COPY_SOURCE, COPY_TRANSLATION].map(|id| (id, self.copy_name(id).to_owned())),
+                );
+                (tr("翻译操作"), items)
+            }
             Menu::Source | Menu::Target => {
+                let Some(pair) = pair else {
+                    return;
+                };
                 let selected = if kind == Menu::Source {
                     pair.source
                 } else {
@@ -351,6 +488,7 @@ impl LanguageControls {
                 SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
             );
         }
+        self.refresh_copy();
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     }
 }
@@ -373,48 +511,85 @@ fn menu_position(anchor: RECT, work: RECT, w: i32, h: i32) -> (i32, i32) {
     (x, y.clamp(work.top, (work.bottom - h).max(work.top)))
 }
 
-fn geometry(client: RECT, dpi: u32, measured_label_width: i32) -> ([Option<RECT>; 4], RECT) {
+fn geometry(
+    client: RECT,
+    dpi: u32,
+    translate: bool,
+    land: Option<i32>,
+    copy: [i32; 2],
+) -> ([Option<RECT>; 6], RECT) {
     let (w, h) = size(client);
-    let mut buttons = [None; 4];
-    let mut area = client;
-    let header = px(28, dpi).max(1);
+    let mut controls = [None; 6];
+    let mut body = client;
+    let row = px(28, dpi).max(1);
     let gap = px(3, dpi);
     let pad = px(4, dpi);
-    let label = px(60, dpi).max(measured_label_width);
-    let swap = px(31, dpi);
-    if h >= header + px(21, dpi) && w >= 2 * (pad + gap + label) + swap {
+    let language = land.unwrap_or(0).max(px(45, dpi));
+    let langs = if land.is_some() {
+        &[(0, language), (1, px(31, dpi)), (2, language)][..]
+    } else {
+        &[]
+    };
+    let copies = [(4, copy[0]), (5, copy[1])];
+    let copies = &copies[..if translate { 2 } else { 1 }];
+    let span = |items: &[(usize, i32)]| items.iter().map(|&(_, width)| width + gap).sum::<i32>();
+    let langs_w = span(langs);
+    let copies_w = span(copies);
+    let one_row = langs_w + copies_w + 2 * pad - gap <= w;
+    let two_rows = !langs.is_empty()
+        && langs_w.max(copies_w) + 2 * pad - gap <= w
+        && h >= 2 * row + px(21, dpi);
+    if h >= row + px(21, dpi) && (one_row || two_rows) {
         let mut x = pad;
-        for (slot, width) in [label, swap, label].into_iter().enumerate() {
-            buttons[slot] = Some(RECT {
+        for &(slot, width) in langs {
+            controls[slot] = Some(RECT {
                 left: x,
                 top: pad,
                 right: x + width,
-                bottom: header,
+                bottom: row,
             });
             x += width + gap;
         }
-        area.top = header;
-    } else if h >= header + px(18, dpi) {
-        buttons[3] = Some(RECT {
-            left: 0,
-            top: 0,
-            right: w.min(px(42, dpi)),
-            bottom: header,
-        });
-        area.top = header;
+        let y = if one_row {
+            0
+        } else {
+            x = pad;
+            row
+        };
+        for &(slot, width) in copies {
+            controls[slot] = Some(RECT {
+                left: x,
+                top: y + pad,
+                right: x + width,
+                bottom: y + row,
+            });
+            x += width + gap;
+        }
+        body.top = y + row;
     } else {
-        let trigger = px(32, dpi).min((w / 3).max(1)).min(w);
-        buttons[3] = Some(RECT {
-            left: w - trigger,
-            top: 0,
-            right: w,
-            bottom: h,
-        });
-        area.right = w - trigger;
+        let slot = if translate { 3 } else { 4 };
+        let width = if translate { px(38, dpi) } else { px(50, dpi) };
+        if h >= row + px(18, dpi) {
+            controls[slot] = Some(RECT {
+                left: 0,
+                top: 0,
+                right: w.min(width),
+                bottom: row,
+            });
+            body.top = row;
+        } else {
+            let width = width.min((w / 3).max(1)).min(w);
+            controls[slot] = Some(RECT {
+                left: w - width,
+                top: 0,
+                right: w,
+                bottom: h,
+            });
+            body.right = w - width;
+        }
     }
-    (buttons, area)
+    (controls, body)
 }
-
 unsafe fn button(parent: HWND, id: usize, text: &str, style: u32) -> HWND {
     let text = crate::config::wide(text);
     let h = CreateWindowExW(
@@ -529,6 +704,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn replaced_or_invalidated_translation_clears_only_its_own_copy_receipt() {
+        let controls = LanguageControls::new(true);
+        controls.feedback.set(Some((COPY_TRANSLATION, true)));
+        controls.replace_translation(Some("online".into()));
+        assert_eq!(controls.feedback.get(), None);
+        assert_eq!(
+            controls.translation.borrow().as_deref().map(String::as_str),
+            Some("online")
+        );
+        controls.feedback.set(Some((COPY_SOURCE, true)));
+        controls.replace_translation(None);
+        assert_eq!(controls.feedback.get(), Some((COPY_SOURCE, true)));
+        assert!(controls.translation.borrow().is_none());
+    }
+
+    #[test]
     fn menu_moves_with_the_trigger_as_new_content_grows_up_from_the_screen_edge() {
         let work = RECT {
             left: 0,
@@ -562,10 +753,16 @@ mod tests {
                     right: w,
                     bottom: h,
                 };
-                let (buttons, body) = geometry(rect, dpi, px(82, dpi));
+                let (buttons, body) = geometry(
+                    rect,
+                    dpi,
+                    true,
+                    Some(px(82, dpi)),
+                    [px(88, dpi), px(92, dpi)],
+                );
                 assert!(body.right > body.left && body.bottom > body.top);
                 let shown: Vec<_> = buttons.into_iter().flatten().collect();
-                assert_eq!(shown.len(), if w == px(510, dpi) { 3 } else { 1 });
+                assert_eq!(shown.len(), if w == px(510, dpi) { 5 } else { 1 });
                 for b in shown {
                     assert!(b.left >= 0 && b.top >= 0 && b.right <= w && b.bottom <= h);
                     assert!(b.right > b.left && b.bottom > b.top);
