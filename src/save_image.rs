@@ -4,51 +4,152 @@ use std::{
     fs::{self, File},
     io::{BufWriter, Write},
     mem,
-    os::windows::ffi::OsStringExt,
+    os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
+    ptr::null_mut,
     sync::atomic::{AtomicU64, Ordering},
+};
+use windows::{
+    core::{w, HRESULT, PCWSTR, PWSTR},
+    Win32::{
+        Foundation::{ERROR_CANCELLED, HWND as DialogOwner},
+        System::Com::{
+            CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+            COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+        },
+        UI::Shell::{
+            Common::COMDLG_FILTERSPEC, FileOpenDialog, FileSaveDialog, IFileDialog, IShellItem,
+            SHCreateItemFromParsingName, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_OVERWRITEPROMPT,
+            FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+        },
+    },
 };
 use windows_sys::Win32::{
     Foundation::{HWND, SYSTEMTIME},
     System::SystemInformation::GetLocalTime,
-    UI::Controls::Dialogs::*,
+    UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath, KF_FLAG_CREATE, KF_FLAG_DONT_VERIFY},
 };
 
-pub fn choose_path(owner: HWND) -> Result<Option<PathBuf>, String> {
+unsafe fn take_shell_path(path: PWSTR) -> PathBuf {
+    let result = PathBuf::from(OsString::from_wide(path.as_wide()));
+    CoTaskMemFree(Some(path.0.cast()));
+    result
+}
+
+fn downloads(flags: i32) -> Result<PathBuf, String> {
     unsafe {
-        let mut now: SYSTEMTIME = mem::zeroed();
-        GetLocalTime(&mut now);
-        let name = wide(&format!(
-            "截图 {:04}-{:02}-{:02} {:02}{:02}{:02}.png",
-            now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond
-        ));
-        let mut buffer = vec![0u16; 32768];
-        buffer[..name.len()].copy_from_slice(&name);
-        let filter = wide("PNG 图片 (*.png)\0*.png\0");
-        let ext = wide("png");
-        let title = wide("保存截图");
-        let mut dialog = OPENFILENAMEW {
-            lStructSize: mem::size_of::<OPENFILENAMEW>() as u32,
-            hwndOwner: owner,
-            lpstrFile: buffer.as_mut_ptr(),
-            nMaxFile: buffer.len() as u32,
-            lpstrFilter: filter.as_ptr(),
-            nFilterIndex: 1,
-            lpstrDefExt: ext.as_ptr(),
-            lpstrTitle: title.as_ptr(),
-            Flags: OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST,
-            ..mem::zeroed()
-        };
-        if GetSaveFileNameW(&mut dialog) == 0 {
-            return if CommDlgExtendedError() == 0 {
+        let mut path = null_mut();
+        let hr = SHGetKnownFolderPath(&FOLDERID_Downloads, flags as u32, null_mut(), &mut path);
+        if hr < 0 || path.is_null() {
+            CoTaskMemFree(Some(path.cast()));
+            return Err("无法找到系统下载文件夹，请在设置中指定截图保存目录。".into());
+        }
+        Ok(take_shell_path(PWSTR(path)))
+    }
+}
+
+pub fn default_directory() -> Result<PathBuf, String> {
+    downloads(KF_FLAG_DONT_VERIFY)
+}
+
+#[derive(Clone, Copy)]
+enum DialogKind {
+    Screenshot,
+    Folder,
+}
+
+struct Apartment;
+
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() };
+    }
+}
+
+unsafe fn file_dialog(kind: DialogKind) -> windows::core::Result<IFileDialog> {
+    let class = match kind {
+        DialogKind::Screenshot => &FileSaveDialog,
+        DialogKind::Folder => &FileOpenDialog,
+    };
+    let dialog: IFileDialog = CoCreateInstance(class, None, CLSCTX_INPROC_SERVER)?;
+    let options = dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR;
+    match kind {
+        DialogKind::Screenshot => {
+            dialog.SetOptions(options | FOS_OVERWRITEPROMPT)?;
+            dialog.SetTitle(w!("保存截图"))?;
+            dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                pszName: w!("PNG 图片 (*.png)"),
+                pszSpec: w!("*.png"),
+            }])?;
+            dialog.SetDefaultExtension(w!("png"))?;
+            let mut now: SYSTEMTIME = mem::zeroed();
+            GetLocalTime(&mut now);
+            let name = wide(&format!(
+                "截图 {:04}-{:02}-{:02} {:02}{:02}{:02}.png",
+                now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond
+            ));
+            dialog.SetFileName(PCWSTR(name.as_ptr()))?;
+        }
+        DialogKind::Folder => {
+            dialog.SetOptions(options | FOS_PICKFOLDERS)?;
+            dialog.SetTitle(w!("选择截图保存目录"))?;
+        }
+    }
+    Ok(dialog)
+}
+
+fn choose(
+    owner: HWND,
+    directory: Option<&Path>,
+    kind: DialogKind,
+) -> Result<Option<PathBuf>, String> {
+    let requested = directory.filter(|p| p.is_absolute() && p.is_dir());
+    let folder = match requested {
+        Some(p) => Some(p.to_path_buf()),
+        None => match downloads(KF_FLAG_CREATE) {
+            Ok(downloads) => Some(downloads),
+            // The picker must remain usable to repair an unavailable Downloads location.
+            Err(_) if matches!(kind, DialogKind::Folder) => None,
+            Err(e) => return Err(e),
+        },
+    };
+    let dialog_error = "无法打开文件选择窗口，请稍后再试。";
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)
+            .ok()
+            .map_err(|_| dialog_error)?;
+        let _apartment = Apartment;
+        let dialog = file_dialog(kind).map_err(|_| dialog_error)?;
+        if let Some(folder) = folder {
+            let path: Vec<_> = folder.as_os_str().encode_wide().chain(Some(0)).collect();
+            let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None)
+                .map_err(|_| "无法打开截图保存目录，请在设置中重新选择。")?;
+            // SetFolder overrides Explorer's most recently used folder on every invocation.
+            dialog
+                .SetFolder(&item)
+                .map_err(|_| "无法打开截图保存目录，请在设置中重新选择。")?;
+        }
+        if let Err(e) = dialog.Show((!owner.is_null()).then_some(DialogOwner(owner))) {
+            return if e.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
                 Ok(None)
             } else {
-                Err("保存窗口没能打开，请重新截图再试一次。".into())
+                Err(dialog_error.into())
             };
         }
-        let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
-        Ok(Some(OsString::from_wide(&buffer[..end]).into()))
+        let result = dialog
+            .GetResult()
+            .and_then(|item| item.GetDisplayName(SIGDN_FILESYSPATH))
+            .map_err(|_| "无法读取所选位置，请重新选择。")?;
+        Ok(Some(take_shell_path(result)))
     }
+}
+
+pub fn choose_path(owner: HWND, directory: Option<&Path>) -> Result<Option<PathBuf>, String> {
+    choose(owner, directory, DialogKind::Screenshot)
+}
+
+pub fn choose_directory(owner: HWND, initial: Option<&Path>) -> Result<Option<PathBuf>, String> {
+    choose(owner, initial, DialogKind::Folder)
 }
 
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -89,6 +190,24 @@ pub fn write_png(path: &Path, crop: &Crop) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_dialogs_keep_the_png_name_and_use_filesystem_folders() {
+        assert!(default_directory().unwrap().is_absolute());
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+            let _apartment = Apartment;
+            let save = file_dialog(DialogKind::Screenshot).unwrap();
+            let save_flags = FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST;
+            assert_eq!(save.GetOptions().unwrap() & save_flags, save_flags);
+            let name = take_shell_path(save.GetFileName().unwrap());
+            assert_eq!(name.extension().unwrap(), "png");
+            assert!(name.to_string_lossy().starts_with("截图 "));
+            let picker = file_dialog(DialogKind::Folder).unwrap();
+            let picker_flags = FOS_FORCEFILESYSTEM | FOS_PICKFOLDERS;
+            assert_eq!(picker.GetOptions().unwrap() & picker_flags, picker_flags);
+        }
+    }
+
     #[test]
     fn replaces_file_with_original_rgba_and_preserves_it_after_failed_encode() {
         let path =

@@ -25,6 +25,7 @@ pub const LANGUAGES: [(&str, &str); 6] = [
 pub struct Config {
     pub keys: [String; 3],
     pub toolbar_buttons: [bool; 5],
+    pub screenshot_directory: Option<PathBuf>,
     pub language: String,
     pub offline: bool,
     pub base: String,
@@ -39,6 +40,7 @@ impl Default for Config {
         Self {
             keys: ["Alt+A".into(), "Alt+S".into(), "Alt+Q".into()],
             toolbar_buttons: [true; 5],
+            screenshot_directory: None,
             language: "zh-Hans".into(),
             offline: false,
             base: ZHIPU_BASE.into(),
@@ -240,6 +242,7 @@ mod tests {
     fn older_settings_keep_their_provider_and_show_all_toolbar_buttons() {
         let old: Config = serde_json::from_str(r#"{"base":"https://example.org/v1","model":"custom","keys":["Alt+X","Alt+Y","Alt+Z"]}"#).unwrap();
         assert_eq!(old.toolbar_buttons, [true; 5]);
+        assert_eq!(old.screenshot_directory, None);
         assert_eq!(
             (old.base.as_str(), old.model.as_str()),
             ("https://example.org/v1", "custom")
@@ -248,7 +251,9 @@ mod tests {
         let mut new = Config::default();
         assert_eq!(new.model, ZHIPU_MODEL);
         new.toolbar_buttons = [true, false, true, true, false];
+        new.screenshot_directory = Some(PathBuf::from(r"D:\项目 截图"));
         let reloaded: Config = serde_json::from_slice(&serde_json::to_vec(&new).unwrap()).unwrap();
         assert_eq!(reloaded.toolbar_buttons, new.toolbar_buttons);
+        assert_eq!(reloaded.screenshot_directory, new.screenshot_directory);
     }
 }

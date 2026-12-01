@@ -297,7 +297,7 @@ impl App {
                 return;
             }
             CaptureAction::Save => {
-                match save_image::choose_path(self.hwnd) {
+                match save_image::choose_path(self.hwnd, self.cfg.screenshot_directory.as_deref()) {
                     Ok(Some(path)) => {
                         self.saving += 1;
                         thread::spawn(move || {
@@ -399,6 +399,18 @@ impl App {
             ui::GET_ZHIPU_KEY => {
                 if let Some(s) = &self.settings {
                     s.open_zhipu_keys();
+                }
+            }
+            ui::CHOOSE_SCREENSHOT_DIRECTORY => {
+                if let Some(s) = &mut self.settings {
+                    if let Err(error) = s.choose_screenshot_directory() {
+                        ui::set_text(s.feedback, &error);
+                    }
+                }
+            }
+            ui::RESET_SCREENSHOT_DIRECTORY => {
+                if let Some(s) = &mut self.settings {
+                    s.reset_screenshot_directory();
                 }
             }
             ui::OPEN_UPDATES => self.show_updates(),

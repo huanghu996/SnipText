@@ -1,7 +1,8 @@
 use crate::config::{
     self, wide, Config, ACTIONS, LANGUAGES, ZHIPU_BASE, ZHIPU_KEYS_PAGE, ZHIPU_MODEL,
 };
-use std::{cell::RefCell, mem, ptr};
+use crate::save_image;
+use std::{cell::RefCell, mem, path::PathBuf, ptr};
 use windows_sys::Win32::System::SystemServices::SS_NOPREFIX;
 use windows_sys::Win32::{
     Foundation::*,
@@ -20,6 +21,8 @@ pub const SAVE: usize = 501;
 pub const OPEN_UPDATES: usize = 507;
 pub const APPLY_ZHIPU: usize = 510;
 pub const GET_ZHIPU_KEY: usize = 511;
+pub const CHOOSE_SCREENSHOT_DIRECTORY: usize = 512;
+pub const RESET_SCREENSHOT_DIRECTORY: usize = 513;
 pub const SAVE_UPDATES: usize = 508;
 pub const CHECK_UPDATES: usize = 509;
 pub const MENU_SETTINGS: usize = 100;
@@ -384,6 +387,10 @@ pub struct Settings {
     pub form: Form,
     keys: [HWND; 3],
     toolbar_buttons: [HWND; 5],
+    screenshot_directory: Option<PathBuf>,
+    default_directory: Option<PathBuf>,
+    directory_path: HWND,
+    reset_directory: HWND,
     language: HWND,
     mode: HWND,
     base: HWND,
@@ -392,6 +399,36 @@ pub struct Settings {
     pub feedback: HWND,
 }
 impl Settings {
+    fn show_screenshot_directory(&self) {
+        let directory = self
+            .screenshot_directory
+            .as_ref()
+            .or(self.default_directory.as_ref());
+        match directory {
+            Some(path) => set_text(self.directory_path, &path.to_string_lossy()),
+            None => set_text(self.directory_path, "找不到系统下载文件夹，请选择文件夹。"),
+        }
+        enable(self.reset_directory, self.screenshot_directory.is_some());
+    }
+
+    pub fn choose_screenshot_directory(&mut self) -> Result<(), String> {
+        let initial = self
+            .screenshot_directory
+            .as_deref()
+            .or(self.default_directory.as_deref());
+        if let Some(path) = save_image::choose_directory(self.form.hwnd, initial)? {
+            self.screenshot_directory = Some(path);
+            self.show_screenshot_directory();
+        }
+        Ok(())
+    }
+
+    pub fn reset_screenshot_directory(&mut self) {
+        self.screenshot_directory = None;
+        self.show_screenshot_directory();
+        unsafe { SetFocus(self.directory_path) };
+    }
+
     pub fn apply_zhipu(&self) -> Result<(), String> {
         if get_text(self.base).trim().trim_end_matches('/') != ZHIPU_BASE {
             let key = config::read_key(ZHIPU_BASE)?;
@@ -434,42 +471,42 @@ impl Settings {
         unsafe { SendMessageW(self.key, EM_GETMODIFY, 0, 0) != 0 }
     }
     pub unsafe fn new(cfg: &Config, key: &str, feedback: &str) -> Result<Self, String> {
-        let form = Form::new("截图翻译助手 · 设置", 476, 501)?;
-        form.label("全局快捷键", [18, 14, 300, 22]);
+        let form = Form::new("截图翻译助手 · 设置", 476, 520)?;
+        form.label("全局快捷键", [18, 10, 300, 21]);
         let mut keys = [ptr::null_mut(); 3];
         for i in 0..3 {
             let x = 18 + i as i32 * 148;
-            form.label(ACTIONS[i], [x, 44, 142, 21]);
+            form.label(ACTIONS[i], [x, 34, 142, 21]);
             keys[i] = form.edit(
                 &cfg.keys[i],
                 210 + i,
-                [x, 67, 134, 25],
+                [x, 56, 134, 25],
                 ES_AUTOHSCROLL as u32,
             );
         }
-        form.label("识别语言", [18, 109, 180, 20]);
-        form.label("翻译模式", [235, 109, 215, 20]);
+        form.label("识别语言", [18, 93, 180, 20]);
+        form.label("翻译模式", [235, 93, 215, 20]);
         let names = LANGUAGES.map(|(_, n)| n);
         let i = LANGUAGES
             .iter()
             .position(|(id, _)| *id == cfg.language)
             .unwrap_or(0);
-        let language = form.combo(213, &names, i, [18, 132, 198, 240]);
-        let mode = form.combo(214, &MODES, cfg.offline as usize, [235, 132, 221, 110]);
-        form.label("在线 API 地址", [18, 181, 120, 21]);
-        let base = form.edit(&cfg.base, 215, [140, 177, 316, 26], ES_AUTOHSCROLL as u32);
-        form.label("模型名称", [18, 221, 120, 21]);
-        let model = form.edit(&cfg.model, 216, [140, 217, 316, 26], ES_AUTOHSCROLL as u32);
-        form.label("API 密钥", [18, 261, 120, 21]);
+        let language = form.combo(213, &names, i, [18, 115, 198, 240]);
+        let mode = form.combo(214, &MODES, cfg.offline as usize, [235, 115, 221, 110]);
+        form.label("在线 API 地址", [18, 158, 120, 21]);
+        let base = form.edit(&cfg.base, 215, [140, 154, 316, 26], ES_AUTOHSCROLL as u32);
+        form.label("模型名称", [18, 191, 120, 21]);
+        let model = form.edit(&cfg.model, 216, [140, 187, 316, 26], ES_AUTOHSCROLL as u32);
+        form.label("API 密钥", [18, 224, 120, 21]);
         let key = form.edit(
             key,
             217,
-            [140, 257, 316, 26],
+            [140, 220, 316, 26],
             (ES_PASSWORD | ES_AUTOHSCROLL) as u32,
         );
-        form.button("使用智谱免费模型", APPLY_ZHIPU, [18, 298, 155, 28]);
-        form.button("获取智谱密钥…", GET_ZHIPU_KEY, [184, 298, 147, 28]);
-        form.label("截图工具条显示哪些按钮", [18, 337, 400, 21]);
+        form.button("使用智谱免费模型", APPLY_ZHIPU, [18, 255, 155, 28]);
+        form.button("获取智谱密钥…", GET_ZHIPU_KEY, [184, 255, 147, 28]);
+        form.label("截图工具条显示哪些按钮", [18, 297, 400, 21]);
         let mut toolbar_buttons = [ptr::null_mut(); 5];
         for (i, label) in ["完成", "取消", "保存", "提取文字", "翻译"]
             .iter()
@@ -480,18 +517,35 @@ impl Settings {
                 label,
                 240 + i,
                 WS_TABSTOP | BS_AUTOCHECKBOX as u32,
-                [18 + i as i32 * 88, 359, 88, 25],
+                [18 + i as i32 * 88, 319, 88, 25],
                 0,
             );
             SendMessageW(button, BM_SETCHECK, cfg.toolbar_buttons[i] as usize, 0);
             toolbar_buttons[i] = button;
         }
-        let feedback = form.label(feedback, [18, 398, 438, 52]);
-        form.button("启动与更新…", OPEN_UPDATES, [18, 458, 140, 30]);
-        form.button("保存设置", SAVE, [345, 458, 111, 30]);
-        show(form.hwnd);
-        SetFocus(keys[0]);
-        Ok(Self {
+        form.label("截图保存位置", [18, 361, 180, 21]);
+        form.button(
+            "选择文件夹…",
+            CHOOSE_SCREENSHOT_DIRECTORY,
+            [242, 355, 114, 28],
+        );
+        let reset_directory =
+            form.button("恢复默认", RESET_SCREENSHOT_DIRECTORY, [364, 355, 92, 28]);
+        let directory_path = form.edit(
+            "",
+            245,
+            [18, 389, 438, 26],
+            (ES_READONLY | ES_AUTOHSCROLL) as u32,
+        );
+        let feedback = form.label(feedback, [18, 426, 438, 46]);
+        form.button("启动与更新…", OPEN_UPDATES, [18, 478, 140, 30]);
+        form.button("取消", IDCANCEL as usize, [252, 478, 84, 30]);
+        form.button("保存设置", SAVE, [345, 478, 111, 30]);
+        let settings = Self {
+            screenshot_directory: cfg.screenshot_directory.clone(),
+            default_directory: save_image::default_directory().ok(),
+            directory_path,
+            reset_directory,
             form,
             keys,
             toolbar_buttons,
@@ -501,12 +555,17 @@ impl Settings {
             model,
             key,
             feedback,
-        })
+        };
+        settings.show_screenshot_directory();
+        show(settings.form.hwnd);
+        SetFocus(keys[0]);
+        Ok(settings)
     }
     pub fn values(&self, previous: &Config) -> (Config, String) {
         (
             Config {
                 keys: self.keys.map(|w| get_text(w).trim().to_string()),
+                screenshot_directory: self.screenshot_directory.clone(),
                 toolbar_buttons: self
                     .toolbar_buttons
                     .map(|w| unsafe { SendMessageW(w, BM_GETCHECK, 0, 0) != 0 }),
