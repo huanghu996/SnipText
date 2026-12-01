@@ -52,7 +52,7 @@ struct Asset {
     digest: Option<String>,
 }
 
-fn repo_name(input: &str) -> Result<&str, String> {
+pub(crate) fn repo_name(input: &str) -> Result<&str, String> {
     let repo = input.trim();
     let mut parts = repo.split('/');
     let (owner, project) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));

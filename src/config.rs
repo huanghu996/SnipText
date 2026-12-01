@@ -111,11 +111,26 @@ impl Chord {
     }
 }
 
-pub fn chords(cfg: &Config) -> Result<[Chord; 3], String> {
+pub fn chords(cfg: &Config) -> Result<[Chord; 3], (usize, String)> {
     let [a, b, c] = &cfg.keys;
-    let parsed = [Chord::parse(a)?, Chord::parse(b)?, Chord::parse(c)?];
-    if parsed[0] == parsed[1] || parsed[1] == parsed[2] || parsed[0] == parsed[2] {
-        return Err("三个功能需要使用不同的快捷键。".into());
+    let parsed = [
+        Chord::parse(a).map_err(|e| (0, e))?,
+        Chord::parse(b).map_err(|e| (1, e))?,
+        Chord::parse(c).map_err(|e| (2, e))?,
+    ];
+    for (index, chord) in parsed.iter().enumerate() {
+        if let Some(other) = parsed[..index]
+            .iter()
+            .position(|previous| previous == chord)
+        {
+            return Err((
+                index,
+                format!(
+                    "「{}」和「{}」的快捷键重复了，请换一个。",
+                    ACTIONS[index], ACTIONS[other]
+                ),
+            ));
+        }
     }
     Ok(parsed)
 }
@@ -151,6 +166,18 @@ pub fn save(cfg: &Config) -> Result<(), String> {
     } == 0
     {
         return Err(format!("保存设置失败：{}", std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+pub fn save_with_key(cfg: &Config, key: &str, previous_key: &str) -> Result<(), String> {
+    if key == previous_key {
+        return save(cfg);
+    }
+    write_key(&cfg.base, key)?;
+    if let Err(error) = save(cfg) {
+        write_key(&cfg.base, previous_key)?;
+        return Err(error);
     }
     Ok(())
 }
@@ -225,7 +252,9 @@ mod tests {
         assert_eq!(saved.language, "en");
         assert_eq!(chords(&cfg).unwrap().map(|c| c.key), [65, 83, 81]);
         cfg.keys[1] = " a + ALT ".into();
-        assert!(chords(&cfg).is_err());
+        assert_eq!(chords(&cfg).unwrap_err().0, 1);
+        cfg.keys = ["Alt+A".into(), "Alt+S".into(), "Ctrl+".into()];
+        assert_eq!(chords(&cfg).unwrap_err().0, 2);
         assert!(Chord::parse("Shift+F24").is_ok());
         for bad in [
             "Alt+F25",

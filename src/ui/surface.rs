@@ -1,0 +1,159 @@
+use super::appearance::{Appearance, TextRole};
+use super::{SettingsPage, SETTINGS_NAVIGATION};
+use std::{
+    cell::{Cell, RefCell},
+    mem, ptr,
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::Gdi::*,
+    UI::{
+        Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT},
+        Shell::*,
+        WindowsAndMessaging::*,
+    },
+};
+
+pub(super) struct Child {
+    pub hwnd: HWND,
+    pub rect: [i32; 4],
+    pub role: TextRole,
+    pub page: Option<SettingsPage>,
+}
+
+pub(super) struct Surface {
+    style: RefCell<Appearance>,
+    dpi: Cell<u32>,
+    pub children: RefCell<Vec<Child>>,
+}
+
+impl Surface {
+    pub fn new() -> Self {
+        Self {
+            style: RefCell::new(Appearance::new(96)),
+            dpi: Cell::new(96),
+            children: RefCell::new(Vec::new()),
+        }
+    }
+
+    pub unsafe fn attach(&self, hwnd: HWND) -> Result<(), String> {
+        // Form holds this Surface in a Box until after DestroyWindow.
+        if SetWindowSubclass(
+            hwnd,
+            Some(settings_surface_proc),
+            1,
+            self as *const Self as usize,
+        ) == 0
+        {
+            return Err("设置窗口未能创建，请重新打开设置。".into());
+        }
+        Ok(())
+    }
+
+    pub unsafe fn add(&self, child: Child) {
+        let font = self.style.borrow().font(child.role);
+        SendMessageW(child.hwnd, WM_SETFONT, font as usize, 0);
+        self.children.borrow_mut().push(child);
+    }
+
+    pub unsafe fn set_role(&self, hwnd: HWND, role: TextRole) {
+        if let Some(child) = self
+            .children
+            .borrow_mut()
+            .iter_mut()
+            .find(|child| child.hwnd == hwnd)
+        {
+            child.role = role;
+        }
+        let font = self.style.borrow().font(role);
+        SendMessageW(hwnd, WM_SETFONT, font as usize, 0);
+    }
+
+    pub unsafe fn refresh(&self, hwnd: HWND, dpi: u32) {
+        self.dpi.set(dpi);
+        let old = self.style.replace(Appearance::new(dpi));
+        for child in self.children.borrow().iter() {
+            let font = self.style.borrow().font(child.role);
+            SendMessageW(child.hwnd, WM_SETFONT, font as usize, 0);
+        }
+        let navigation = GetDlgItem(hwnd, SETTINGS_NAVIGATION as i32);
+        if !navigation.is_null() {
+            let height = self.style.borrow().nav_height();
+            SendMessageW(navigation, LB_SETITEMHEIGHT, 0, height as isize);
+        }
+        drop(old);
+        RedrawWindow(
+            hwnd,
+            ptr::null(),
+            ptr::null_mut(),
+            RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+        );
+    }
+}
+
+unsafe extern "system" fn settings_surface_proc(
+    hwnd: HWND,
+    message: u32,
+    w: WPARAM,
+    l: LPARAM,
+    id: usize,
+    data: usize,
+) -> LRESULT {
+    let surface = &*(data as *const Surface);
+    match message {
+        WM_ERASEBKGND => {
+            let mut client = mem::zeroed();
+            GetClientRect(hwnd, &mut client);
+            let sidebar = 176 * surface.dpi.get() as i32 / 96;
+            surface
+                .style
+                .borrow()
+                .paint_background(w as HDC, client, sidebar);
+            let top = 426 * surface.dpi.get() as i32 / 96;
+            let rule = RECT {
+                left: sidebar,
+                top,
+                right: client.right,
+                bottom: top + 1,
+            };
+            surface.style.borrow().paint_rule(w as HDC, rule);
+            return 1;
+        }
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
+            let role = surface
+                .children
+                .borrow()
+                .iter()
+                .find(|child| child.hwnd == l as HWND)
+                .map_or(TextRole::Body, |child| child.role);
+            return surface.style.borrow().color_static(w as HDC, role) as LRESULT;
+        }
+        WM_CTLCOLORLISTBOX if GetDlgCtrlID(l as HWND) == SETTINGS_NAVIGATION as i32 => {
+            return surface.style.borrow().sidebar_brush() as LRESULT;
+        }
+        WM_MEASUREITEM if w == SETTINGS_NAVIGATION && l != 0 => {
+            (*(l as *mut MEASUREITEMSTRUCT)).itemHeight =
+                surface.style.borrow().nav_height() as u32;
+            return 1;
+        }
+        WM_DRAWITEM if w == SETTINGS_NAVIGATION && l != 0 => {
+            if surface
+                .style
+                .borrow()
+                .draw_navigation(&*(l as *const DRAWITEMSTRUCT))
+            {
+                return 1;
+            }
+        }
+        WM_THEMECHANGED | WM_SYSCOLORCHANGE | WM_SETTINGCHANGE => {
+            let result = DefSubclassProc(hwnd, message, w, l);
+            surface.refresh(hwnd, surface.dpi.get());
+            return result;
+        }
+        WM_NCDESTROY => {
+            RemoveWindowSubclass(hwnd, Some(settings_surface_proc), id);
+        }
+        _ => (),
+    }
+    DefSubclassProc(hwnd, message, w, l)
+}

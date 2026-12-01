@@ -137,7 +137,6 @@ struct App {
     ocr_status: String,
     saving: usize,
     generation: u64,
-    updates: Option<ui::UpdateForm>,
     checking: bool,
     installing: bool,
     update_status: String,
@@ -167,28 +166,36 @@ impl App {
                 String::new()
             }
         };
-        let feedback = if self.warning.is_empty() {
-            &self.ocr_status
-        } else {
-            &self.warning
-        };
-        match unsafe { ui::Settings::new(&self.cfg, &key, feedback) } {
-            Ok(form) => self.settings = Some(form),
+        match unsafe { ui::Settings::new(&self.cfg, &key, &self.warning) } {
+            Ok(form) => {
+                form.set_ocr_status(&self.ocr_status, self.ocr_checking);
+                form.set_update_status(&self.update_status, self.checking);
+                self.settings = Some(form);
+            }
             Err(e) => ui::error(&e),
         }
     }
     fn apply_settings(&mut self) -> Result<(), String> {
-        let Some(form) = &self.settings else {
+        let Some(form) = &mut self.settings else {
             return Ok(());
         };
         let (cfg, key) = form.values(&self.cfg);
         let edited_key = form.edited_key();
-        let parsed = config::chords(&cfg)?;
+        use ui::SettingsPage::{Capture, Ocr, Translation, Updates};
+        let hotkey_pages = [Capture, Ocr, Translation];
+        let parsed = config::chords(&cfg).map_err(|(index, reason)| {
+            form.select_page(hotkey_pages[index]);
+            reason
+        })?;
         if !cfg.toolbar_buttons.contains(&true) {
+            form.select_page(Capture);
             return Err("请给截图工具条至少留一个按钮。".into());
         }
         if !cfg.base.is_empty() {
-            let url = url::Url::parse(&cfg.base).map_err(|_| "请输入完整的 API 地址。")?;
+            let url = url::Url::parse(&cfg.base).map_err(|_| {
+                form.select_page(Translation);
+                "请输入完整的 API 地址。"
+            })?;
             let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
             if url.host().is_none()
                 || !(url.scheme() == "https" || url.scheme() == "http" && local)
@@ -197,11 +204,20 @@ impl App {
                 || url.query().is_some()
                 || url.fragment().is_some()
             {
+                form.select_page(Translation);
                 return Err("API 地址须为 HTTPS；本机接口也可使用 HTTP。".into());
             }
         } else if !key.is_empty() {
+            form.select_page(Translation);
             return Err("请先填写密钥对应的 API 地址。".into());
         }
+        update::repo_name(&cfg.update_repo).map_err(|error| {
+            form.select_page(Updates);
+            error
+        })?;
+        let startup_changed = self.cfg.autostart != cfg.autostart;
+        let repo_changed = self.cfg.update_repo != cfg.update_repo;
+        let enable_updates = !self.cfg.auto_update && cfg.auto_update;
         let old_chords: Vec<_> = self.bindings.ids.keys().copied().collect();
         let mut unavailable = Vec::new();
         let result = (|| {
@@ -210,6 +226,7 @@ impl App {
                     if Chord::parse(&self.cfg.keys[i]).ok() == Some(chord) {
                         unavailable.push(cfg.keys[i].clone());
                     } else {
+                        form.select_page(hotkey_pages[i]);
                         return Err(format!(
                             "「{}」绑定 {} 失败，请更换组合键。{err}",
                             ACTIONS[i], cfg.keys[i]
@@ -224,22 +241,27 @@ impl App {
             } else {
                 key
             };
-            if previous != key {
-                config::write_key(&cfg.base, &key)?;
+            if startup_changed {
+                startup::configure(cfg.autostart).map_err(|e| {
+                    form.select_page(Updates);
+                    e
+                })?;
             }
-            if let Err(e) = config::save(&cfg) {
-                if previous != key {
-                    config::write_key(&cfg.base, &previous)?;
-                }
-                return Err(e);
+            let saved = config::save_with_key(&cfg, &key, &previous);
+            if saved.is_err() && startup_changed {
+                startup::configure(self.cfg.autostart)?;
             }
-            Ok(())
+            saved
         })();
         if let Err(e) = result {
             self.bindings.retain(&old_chords);
             return Err(e);
         }
         self.bindings.retain(&parsed);
+        if repo_changed || self.cfg.auto_update && !cfg.auto_update {
+            self.staged.take();
+            self.update_status = "更新设置已保存。".into();
+        }
         self.cfg = cfg;
         self.warning = if unavailable.is_empty() {
             String::new()
@@ -251,6 +273,9 @@ impl App {
         };
         self.settings.take();
         self.notify(&format!("设置已保存。{}", self.warning));
+        if self.cfg.auto_update && (repo_changed || enable_updates) {
+            self.check_updates(false);
+        }
         Ok(())
     }
     fn action(&mut self, index: usize) {
@@ -413,20 +438,21 @@ impl App {
                     s.reset_screenshot_directory();
                 }
             }
-            ui::OPEN_UPDATES => self.show_updates(),
-            ui::SAVE_UPDATES | ui::CHECK_UPDATES => {
-                let old_repo = self.cfg.update_repo.clone();
-                let was_on = self.cfg.auto_update;
-                if let Err(e) = self.save_updates() {
-                    self.update_status(&e);
-                    return;
+            ui::SETTINGS_NAVIGATION => {
+                if let Some(s) = &mut self.settings {
+                    s.navigation_changed();
                 }
-                if id == ui::CHECK_UPDATES {
-                    self.check_updates(true);
-                } else {
-                    self.updates.take();
-                    if self.cfg.auto_update && (!was_on || old_repo != self.cfg.update_repo) {
-                        self.check_updates(false);
+            }
+            ui::MENU_REPAIR_OCR => self.check_ocr(true),
+            ui::CHECK_UPDATES => {
+                if let Some(s) = &self.settings {
+                    if s.update_repo() != self.cfg.update_repo {
+                        s.set_update_status(
+                            "换了更新仓库，请先保存设置，再检查更新。",
+                            self.checking,
+                        );
+                    } else {
+                        self.check_updates(true);
                     }
                 }
             }
@@ -459,6 +485,10 @@ impl App {
             return;
         }
         self.ocr_checking = true;
+        self.ocr_status = "正在检查文字识别组件…".into();
+        if let Some(s) = &self.settings {
+            s.set_ocr_status(&self.ocr_status, true);
+        }
         if manual {
             self.notify("正在检查文字识别，缺少的文件会自动补齐。");
         }
@@ -466,56 +496,15 @@ impl App {
     }
     fn update_status(&mut self, text: &str) {
         self.update_status = text.to_string();
-        if let Some(u) = &self.updates {
-            ui::set_text(u.status, text);
-            ui::enable(u.check, !self.checking && !self.installing);
+        if let Some(s) = &self.settings {
+            s.set_update_status(text, self.checking);
         }
     }
     fn show_updates(&mut self) {
-        if let Some(u) = &self.updates {
-            ui::show(u.form.hwnd);
-            return;
+        self.settings();
+        if let Some(s) = &mut self.settings {
+            s.select_page(ui::SettingsPage::Updates);
         }
-        match unsafe { ui::UpdateForm::new(&self.cfg, &self.update_status) } {
-            Ok(u) => {
-                ui::enable(u.check, !self.checking && !self.installing);
-                self.updates = Some(u);
-            }
-            Err(e) => self.report(&e),
-        }
-    }
-    fn save_updates(&mut self) -> Result<(), String> {
-        let Some(u) = &self.updates else {
-            return Ok(());
-        };
-        let next = u.values(&self.cfg);
-        let parts: Vec<_> = next.update_repo.split('/').collect();
-        if parts.len() != 2
-            || parts.iter().any(|s| {
-                s.is_empty()
-                    || *s == "."
-                    || *s == ".."
-                    || !s
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
-            })
-        {
-            return Err("请输入 GitHub 仓库，如 huanghu996/SnipText。".into());
-        }
-        if next.autostart != self.cfg.autostart {
-            startup::configure(next.autostart)?;
-        }
-        if let Err(e) = config::save(&next) {
-            if next.autostart != self.cfg.autostart {
-                let _ = startup::configure(self.cfg.autostart);
-            }
-            return Err(e);
-        }
-        if next.update_repo != self.cfg.update_repo || !next.auto_update && self.cfg.auto_update {
-            self.staged.take();
-        }
-        self.cfg = next;
-        Ok(())
     }
     fn check_updates(&mut self, manual: bool) {
         if self.checking || self.installing || (!manual && !self.cfg.auto_update) {
@@ -540,7 +529,6 @@ impl App {
             || self.installing
             || self.settings.is_some()
             || self.result_popup.as_ref().is_some_and(|(_, p)| p.is_open())
-            || self.updates.is_some()
         {
             return;
         }
@@ -571,9 +559,16 @@ impl App {
             Event::ScheduledUpdate => self.check_updates(false),
             Event::OcrHealth(manual, result) => {
                 self.ocr_checking = false;
-                self.ocr_status = result.as_ref().err().cloned().unwrap_or_default();
+                self.ocr_status = result
+                    .as_ref()
+                    .err()
+                    .cloned()
+                    .unwrap_or_else(|| "文字识别已就绪。".into());
+                if let Some(s) = &self.settings {
+                    s.set_ocr_status(&self.ocr_status, false);
+                }
                 match result {
-                    Ok(()) if manual => self.report("文字识别已就绪。现在可以框选图片里的文字了。"),
+                    Ok(()) if manual => self.notify("文字识别已就绪。现在可以框选图片里的文字了。"),
                     Ok(()) => (),
                     Err(e) => self.report(&e),
                 }
@@ -586,18 +581,13 @@ impl App {
                 }
             }
             Event::Dpi(hwnd, dpi, rect) => {
-                for form in [
-                    self.settings.as_mut().map(|w| &mut w.form),
-                    self.updates.as_mut().map(|w| &mut w.form),
-                ]
-                .into_iter()
-                .flatten()
+                if let Some(s) = self
+                    .settings
+                    .as_mut()
+                    .filter(|s| s.form.hwnd as usize == hwnd)
                 {
-                    if form.hwnd as usize == hwnd {
-                        unsafe {
-                            form.rescale(dpi, rect);
-                        }
-                        break;
+                    unsafe {
+                        s.form.rescale(dpi, rect);
                     }
                 }
             }
@@ -640,13 +630,6 @@ impl App {
                     .is_some_and(|s| s.form.hwnd as usize == w)
                 {
                     self.settings.take();
-                }
-                if self
-                    .updates
-                    .as_ref()
-                    .is_some_and(|u| u.form.hwnd as usize == w)
-                {
-                    self.updates.take();
                 }
             }
             Event::Recognized(token, to_translate, out) => {
@@ -737,7 +720,6 @@ pub fn run() -> Result<(), String> {
             ocr_status: String::new(),
             saving: 0,
             generation: 0,
-            updates: None,
             checking: false,
             installing: false,
             staged: None,
@@ -793,13 +775,8 @@ pub fn run() -> Result<(), String> {
             if GetMessageW(&mut msg, ptr::null_mut(), 0, 0) <= 0 {
                 break;
             }
-            let in_dialog = [
-                app.settings.as_ref().map(|s| s.form.hwnd),
-                app.updates.as_ref().map(|u| u.form.hwnd),
-            ]
-            .into_iter()
-            .flatten()
-            .any(|h| {
+            let in_dialog = app.settings.as_ref().is_some_and(|s| {
+                let h = s.form.hwnd;
                 (msg.hwnd == h || IsChild(h, msg.hwnd) != 0) && IsDialogMessageW(h, &mut msg) != 0
             });
             if !in_dialog {
