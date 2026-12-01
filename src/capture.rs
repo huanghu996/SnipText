@@ -13,12 +13,15 @@ use windows_sys::Win32::System::Memory::{
 use windows_sys::Win32::System::Ole::{CF_DIB, CF_UNICODETEXT};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetCapture, ReleaseCapture, SetCapture, SetFocus, VK_ESCAPE,
+    GetCapture, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_ESCAPE, VK_RETURN,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 #[path = "capture_hdr.rs"]
 mod hdr;
+#[path = "selection_tools.rs"]
+mod tools;
+pub use tools::{CaptureAction, ToolbarOptions};
 
 #[derive(Debug, Clone)]
 pub struct Crop {
@@ -180,6 +183,11 @@ struct Overlay {
     start: Option<Pixel>,
     current: Pixel,
     chosen: Option<Area>,
+    options: Option<ToolbarOptions>,
+    shade: Option<tools::Shade>,
+    toolbar: Option<tools::Toolbar>,
+    action: Option<CaptureAction>,
+    error: Option<String>,
     done: bool,
 }
 
@@ -205,7 +213,9 @@ impl Overlay {
     }
 
     fn outline(&self) -> Option<Area> {
-        self.start.and_then(|p| selection(p, self.current))
+        self.start
+            .and_then(|p| selection(p, self.current))
+            .or(self.chosen)
     }
 }
 
@@ -274,6 +284,28 @@ unsafe fn paint(hwnd: HWND, state: &Overlay) {
     }
 }
 
+unsafe fn refresh_selection(hwnd: HWND, state: *mut Overlay, old: Option<Area>) {
+    unsafe {
+        let now = (*state).outline();
+        if old == now {
+            return;
+        }
+        let dc = GetDC(hwnd);
+        if !dc.is_null() {
+            for area in [old, now].into_iter().flatten() {
+                toggle_outline(hwnd, dc, area);
+            }
+            ReleaseDC(hwnd, dc);
+        }
+        if let Some(shade) = &(*state).shade {
+            if let Err(e) = shade.reveal(now) {
+                (*state).error = Some(e);
+                (*state).done = true;
+            }
+        }
+    }
+}
+
 unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         if msg == WM_NCCREATE {
@@ -291,31 +323,67 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                 0
             }
             WM_LBUTTONDOWN => {
+                let old = (*state).outline();
+                drop((*state).toolbar.take());
+                (*state).chosen = None;
                 let point = (*state).point(hwnd, lp);
                 (*state).start = Some(point);
                 (*state).current = point;
+                refresh_selection(hwnd, state, old);
                 SetCapture(hwnd);
                 0
             }
             WM_MOUSEMOVE if (*state).start.is_some() => {
                 let point = (*state).point(hwnd, lp);
                 if point != (*state).current {
-                    // XOR only the two borders. No screen-sized blit while dragging.
                     let old = (*state).outline();
                     (*state).current = point;
-                    let dc = GetDC(hwnd);
-                    if !dc.is_null() {
-                        for area in [old, (*state).outline()].into_iter().flatten() {
-                            toggle_outline(hwnd, dc, area);
-                        }
-                        ReleaseDC(hwnd, dc);
-                    }
+                    refresh_selection(hwnd, state, old);
                 }
                 0
             }
             WM_LBUTTONUP if (*state).start.is_some() => {
+                let old = (*state).outline();
                 (*state).current = (*state).point(hwnd, lp);
                 (*state).chosen = (*state).outline();
+                (*state).start = None;
+                refresh_selection(hwnd, state, old);
+                if GetCapture() == hwnd {
+                    ReleaseCapture();
+                }
+                match ((*state).options, (*state).chosen) {
+                    (None, selected) => {
+                        (*state).action = selected.map(|_| CaptureAction::Copy);
+                        (*state).done = true;
+                    }
+                    (Some(options), Some(_)) if !(*state).done => {
+                        let anchor = Pixel(
+                            (*state).desktop.0 + (*state).current.0,
+                            (*state).desktop.1 + (*state).current.1,
+                        );
+                        match tools::Toolbar::new(hwnd, anchor, options) {
+                            Ok(panel) => (*state).toolbar = Some(panel),
+                            Err(error) => {
+                                (*state).error = Some(error);
+                                (*state).done = true;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                0
+            }
+            tools::CHOICE if (*state).toolbar.is_some() => {
+                let options = (*state).options.unwrap_or_default();
+                let action = match wp {
+                    1 if options.copy => Some(CaptureAction::Copy),
+                    2 if options.save => Some(CaptureAction::Save),
+                    3 if options.ocr => Some(CaptureAction::Ocr),
+                    4 if options.translate => Some(CaptureAction::Translate),
+                    5 if options.cancel => None,
+                    _ => return 0,
+                };
+                (*state).action = action;
                 (*state).done = true;
                 0
             }
@@ -323,7 +391,25 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                 (*state).done = true;
                 0
             }
-            WM_CAPTURECHANGED | WM_CANCELMODE | WM_DISPLAYCHANGE | WM_RBUTTONUP | WM_CLOSE => {
+            WM_KEYDOWN if (*state).toolbar.is_some() => {
+                let options = (*state).options.unwrap_or_default();
+                let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+                let action = match wp as u16 {
+                    VK_RETURN => CaptureAction::Copy,
+                    0x53 if ctrl && options.save => CaptureAction::Save,
+                    0x4f if !ctrl && options.ocr => CaptureAction::Ocr,
+                    0x54 if !ctrl && options.translate => CaptureAction::Translate,
+                    _ => return DefWindowProcW(hwnd, msg, wp, lp),
+                };
+                (*state).action = Some(action);
+                (*state).done = true;
+                0
+            }
+            WM_CAPTURECHANGED if (*state).start.is_some() => {
+                (*state).done = true;
+                0
+            }
+            WM_CANCELMODE | WM_DISPLAYCHANGE | WM_RBUTTONUP | WM_CLOSE => {
                 (*state).done = true;
                 0
             }
@@ -343,6 +429,16 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
 
 /// Called on the desktop UI thread, with per-monitor V2 DPI awareness.
 pub fn select_region() -> Result<Option<Crop>, String> {
+    Ok(select(None)?.map(|(crop, _)| crop))
+}
+
+pub fn select_with_toolbar(
+    options: &ToolbarOptions,
+) -> Result<Option<(Crop, CaptureAction)>, String> {
+    select(Some(*options))
+}
+
+fn select(options: Option<ToolbarOptions>) -> Result<Option<(Crop, CaptureAction)>, String> {
     let tiles = freeze()?;
     let desktop = tiles
         .iter()
@@ -355,6 +451,11 @@ pub fn select_region() -> Result<Option<Crop>, String> {
         start: None,
         current: Pixel(0, 0),
         chosen: None,
+        options,
+        shade: None,
+        toolbar: None,
+        action: None,
+        error: None,
         done: false,
     });
     unsafe {
@@ -387,6 +488,13 @@ pub fn select_region() -> Result<Option<Crop>, String> {
             return Err(win_error("无法创建框选窗口"));
         }
         ShowWindow(hwnd, SW_SHOW);
+        match tools::Shade::new(hwnd, desktop) {
+            Ok(shade) => state.shade = Some(shade),
+            Err(error) => {
+                DestroyWindow(hwnd);
+                return Err(error);
+            }
+        }
         SetForegroundWindow(hwnd);
         SetFocus(hwnd);
         UpdateWindow(hwnd);
@@ -407,22 +515,36 @@ pub fn select_region() -> Result<Option<Crop>, String> {
             if message.message == WM_HOTKEY {
                 continue;
             }
+            if matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN)
+                && state.toolbar.as_ref().is_some_and(|bar| {
+                    bar.hwnd == message.hwnd || IsChild(bar.hwnd, message.hwnd) != 0
+                })
+            {
+                SendMessageW(hwnd, message.message, message.wParam, message.lParam);
+                continue;
+            }
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
         if GetCapture() == hwnd {
             ReleaseCapture();
         }
+        drop(state.toolbar.take());
+        drop(state.shade.take());
         if IsWindow(hwnd) != 0 {
             DestroyWindow(hwnd);
         }
-        if let Some(error) = error {
+        if let Some(error) = error.or(state.error.take()) {
             return Err(error);
         }
     }
     state
         .chosen
-        .map(|area| crop_tiles(&state.tiles, area.translated(desktop.0, desktop.1)))
+        .zip(state.action)
+        .map(|(area, action)| {
+            crop_tiles(&state.tiles, area.translated(desktop.0, desktop.1))
+                .map(|crop| (crop, action))
+        })
         .transpose()
 }
 

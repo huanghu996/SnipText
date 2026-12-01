@@ -41,17 +41,27 @@ pub fn online(text: &str, base: &str, model: &str, key: &str) -> Result<String, 
         return Err("请先在设置中填写在线模型名称。".into());
     }
     let url = completions_url(base)?;
+    let key = key.trim();
+    if key.is_empty()
+        && url.scheme() == "https"
+        && url.host_str() == Some("open.bigmodel.cn")
+        && url.port_or_known_default() == Some(443)
+    {
+        return Err(
+            "请点“设置”里的“获取智谱密钥”，填入自己的智谱 API Key，保存后再点“重新翻译”。".into(),
+        );
+    }
     let agent = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(60))
         .timeout_connect(Duration::from_secs(8))
         .redirects(0)
         .build();
     let mut request = agent.post(url.as_str()).set("Accept", "application/json");
-    if !key.trim().is_empty() {
-        if key.trim().chars().any(char::is_control) {
+    if !key.is_empty() {
+        if key.chars().any(char::is_control) {
             return Err("密钥包含无效字符，请重新粘贴。".into());
         }
-        request = request.set("Authorization", &format!("Bearer {}", key.trim()));
+        request = request.set("Authorization", &format!("Bearer {key}"));
     }
     let body = json!({
         "model": model.trim(),
@@ -200,6 +210,20 @@ mod tests {
     use std::net::TcpListener;
     use std::thread;
 
+    const FLASH: &str = "glm-4-flash-250414";
+
+    #[test]
+    fn zhipu_resolves_to_public_endpoint_and_prompts_for_personal_key() {
+        let base = "https://open.bigmodel.cn/api/paas/v4/";
+        assert_eq!(
+            completions_url(base).unwrap().as_str(),
+            "https://open.bigmodel.cn/api/paas/v4/chat/completions"
+        );
+        let error = online("Hello", base, FLASH, " ").unwrap_err();
+        assert!(error.contains("自己的智谱 API Key"));
+        assert!(error.contains("获取智谱密钥"));
+    }
+
     #[test]
     fn validates_endpoint_and_local_http() {
         assert_eq!(
@@ -225,14 +249,14 @@ mod tests {
 
     fn mock(status: &str, body: &str, auth: bool) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = format!("http://{}", listener.local_addr().unwrap());
+        let address = format!("http://{}/api/paas/v4", listener.local_addr().unwrap());
         let response = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
             let mut input = BufReader::new(&socket);
             let mut first = String::new();
             input.read_line(&mut first).unwrap();
-            assert!(first.starts_with("POST /v1/chat/completions "));
+            assert!(first.starts_with("POST /api/paas/v4/chat/completions "));
             let mut length = 0;
             let mut bearer = false;
             loop {
@@ -254,8 +278,14 @@ mod tests {
             input.read_exact(&mut payload).unwrap();
             let data: Value = serde_json::from_slice(&payload).unwrap();
             assert_eq!(bearer, auth);
-            assert_eq!(data["messages"][1]["content"], "Hello! 日本語");
-            assert_eq!(data["model"], "test");
+            assert_eq!(data.as_object().unwrap().len(), 3);
+            assert_eq!(data["stream"], false);
+            assert_eq!(data["messages"].as_array().unwrap().len(), 2);
+            assert_eq!(
+                data["messages"][1],
+                json!({"role":"user","content":"Hello! 日本語"})
+            );
+            assert_eq!(data["model"], FLASH);
             socket.write_all(response.as_bytes()).unwrap();
         });
         address
@@ -269,11 +299,11 @@ mod tests {
             true,
         );
         assert_eq!(
-            online("Hello! 日本語", &base, "test", "fixture-key").unwrap(),
+            online("Hello! 日本語", &base, FLASH, "fixture-key").unwrap(),
             "你好！"
         );
         let base = mock("429 Too Many Requests", "{}", false);
-        assert!(online("Hello! 日本語", &base, "test", "")
+        assert!(online("Hello! 日本語", &base, FLASH, "")
             .unwrap_err()
             .contains("429"));
         let base = mock(
@@ -281,11 +311,11 @@ mod tests {
             r#"{"choices":[{"message":{"content":"partial"},"finish_reason":"length"}]}"#,
             false,
         );
-        assert!(online("Hello! 日本語", &base, "test", "")
+        assert!(online("Hello! 日本語", &base, FLASH, "")
             .unwrap_err()
             .contains("长度上限"));
         let base = mock("302 Found", "{}", false);
-        assert!(online("Hello! 日本語", &base, "test", "")
+        assert!(online("Hello! 日本語", &base, FLASH, "")
             .unwrap_err()
             .contains("302"));
     }

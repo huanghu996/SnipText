@@ -1,7 +1,7 @@
 use crate::{
     capture,
     config::{self, wide, Chord, Config, ACTIONS, LANGUAGES},
-    ocr, startup, translate, ui, update,
+    ocr, save_image, startup, translate, ui, update,
 };
 use std::{
     collections::HashMap,
@@ -31,6 +31,8 @@ enum Event {
     ScheduledUpdate,
     Checked(String, bool, Result<Option<update::Staged>, String>),
     Installing(Result<(), String>),
+    OcrHealth(bool, Result<(), String>),
+    Saved(Result<(), String>),
     Recognized(u64, bool, Result<String, String>),
     Translated(u64, Result<String, String>),
 }
@@ -129,6 +131,9 @@ struct App {
     warning: String,
     running: bool,
     busy: bool,
+    ocr_checking: bool,
+    ocr_status: String,
+    saving: usize,
     generation: u64,
     visible_generation: u64,
     updates: Option<ui::UpdateForm>,
@@ -161,7 +166,12 @@ impl App {
                 String::new()
             }
         };
-        match unsafe { ui::Settings::new(&self.cfg, &key, &self.warning) } {
+        let feedback = if self.warning.is_empty() {
+            &self.ocr_status
+        } else {
+            &self.warning
+        };
+        match unsafe { ui::Settings::new(&self.cfg, &key, feedback) } {
             Ok(form) => self.settings = Some(form),
             Err(e) => ui::error(&e),
         }
@@ -173,6 +183,9 @@ impl App {
         let (cfg, key) = form.values(&self.cfg);
         let edited_key = form.edited_key();
         let parsed = config::chords(&cfg)?;
+        if !cfg.toolbar_buttons.contains(&true) {
+            return Err("请给截图工具条至少留一个按钮。".into());
+        }
         if !cfg.base.is_empty() {
             let url = url::Url::parse(&cfg.base).map_err(|_| "请输入完整的 API 地址。")?;
             let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
@@ -250,23 +263,61 @@ impl App {
             self.notify("上一项识别或翻译正在进行。");
             return;
         }
-        let crop = match capture::select_region() {
-            Ok(Some(img)) => img,
+        use capture::CaptureAction;
+        let selection = if index == 0 {
+            let [copy, cancel, save, ocr, translate] = self.cfg.toolbar_buttons;
+            capture::select_with_toolbar(&capture::ToolbarOptions {
+                copy,
+                cancel,
+                save,
+                ocr,
+                translate,
+            })
+        } else {
+            let action = if index == 1 {
+                CaptureAction::Ocr
+            } else {
+                CaptureAction::Translate
+            };
+            capture::select_region().map(|crop| crop.map(|img| (img, action)))
+        };
+        let (crop, action) = match selection {
+            Ok(Some(selection)) => selection,
             Ok(None) => return,
             Err(e) => {
                 self.report(&e);
                 return;
             }
         };
-        if index == 0 {
-            if let Err(e) = capture::copy_image(&crop) {
-                self.report(&e);
+        match action {
+            CaptureAction::Copy => {
+                if let Err(e) = capture::copy_image(&crop) {
+                    self.report(&e);
+                }
+                return;
             }
+            CaptureAction::Save => {
+                match save_image::choose_path(self.hwnd) {
+                    Ok(Some(path)) => {
+                        self.saving += 1;
+                        thread::spawn(move || {
+                            send(Event::Saved(save_image::write_png(&path, &crop)))
+                        });
+                    }
+                    Ok(None) => (),
+                    Err(e) => self.report(&e),
+                }
+                return;
+            }
+            _ => (),
+        }
+        if self.busy {
+            self.notify("上一项识别或翻译正在进行，稍后再试。");
             return;
         }
         self.generation = self.generation.wrapping_add(1);
         let token = self.generation;
-        let translate = index == 2;
+        let translate = matches!(action, CaptureAction::Translate);
         if translate {
             if self.result.is_none() {
                 match unsafe { ui::ResultForm::new(&self.cfg) } {
@@ -282,9 +333,18 @@ impl App {
             r.update_text(String::new(), String::new());
             r.language = self.cfg.language.clone();
             ui::set_sel(r.mode, self.cfg.offline as usize);
-            ui::set_text(r.status, "正在识别选区文字…");
+            ui::set_text(
+                r.status,
+                if self.ocr_checking {
+                    "正在准备文字识别，准备好后会自动翻译…"
+                } else {
+                    "正在识别选区文字…"
+                },
+            );
             r.busy(true);
             ui::show(r.form.hwnd);
+        } else if self.ocr_checking {
+            self.notify("正在准备文字识别。准备好后会把选区里的文字复制给你。");
         }
         self.busy = true;
         let lang = self.cfg.language.clone();
@@ -321,7 +381,7 @@ impl App {
             if cfg.base.is_empty() || cfg.model.is_empty() {
                 ui::set_text(
                     r.status,
-                    "请点“设置”填写在线 API 地址、模型名和密钥，然后点“重新翻译”。",
+                    "请点“设置”，选择“使用智谱免费模型”，填入自己的 API Key 并保存，再点“重新翻译”。",
                 );
                 r.busy(false);
                 return;
@@ -370,6 +430,18 @@ impl App {
                 }
             }
             ui::OPEN_SETTINGS => self.settings(),
+            ui::APPLY_ZHIPU => {
+                if let Some(s) = &self.settings {
+                    if let Err(error) = s.apply_zhipu() {
+                        ui::set_text(s.feedback, &error);
+                    }
+                }
+            }
+            ui::GET_ZHIPU_KEY => {
+                if let Some(s) = &self.settings {
+                    s.open_zhipu_keys();
+                }
+            }
             ui::OPEN_UPDATES => self.show_updates(),
             ui::SAVE_UPDATES | ui::CHECK_UPDATES => {
                 let old_repo = self.cfg.update_repo.clone();
@@ -420,11 +492,12 @@ impl App {
         }
     }
     fn tray_menu(&mut self) {
-        let id = unsafe { ui::menu(self.hwnd, &self.cfg) };
+        let id = unsafe { ui::menu(self.hwnd, &self.cfg, self.ocr_checking) };
         match id {
             ui::MENU_SETTINGS => self.settings(),
             ui::MENU_EXIT => self.running = false,
             ui::MENU_UPDATES => self.show_updates(),
+            ui::MENU_REPAIR_OCR => self.check_ocr(true),
             n if (ui::MENU_ACTION..ui::MENU_ACTION + 3).contains(&n) => {
                 self.action(n - ui::MENU_ACTION)
             }
@@ -438,6 +511,16 @@ impl App {
             }
             _ => (),
         }
+    }
+    fn check_ocr(&mut self, manual: bool) {
+        if self.ocr_checking {
+            return;
+        }
+        self.ocr_checking = true;
+        if manual {
+            self.notify("正在检查文字识别，缺少的文件会自动补齐。");
+        }
+        thread::spawn(move || send(Event::OcrHealth(manual, ocr::prepare())));
     }
     fn update_status(&mut self, text: &str) {
         self.update_status = text.to_string();
@@ -510,6 +593,8 @@ impl App {
     }
     fn install_when_idle(&mut self) {
         if self.busy
+            || self.ocr_checking
+            || self.saving > 0
             || self.installing
             || self.settings.is_some()
             || self.result.is_some()
@@ -542,6 +627,22 @@ impl App {
                 ui::tray(self.hwnd, self.icon, NIM_ADD, None);
             },
             Event::ScheduledUpdate => self.check_updates(false),
+            Event::OcrHealth(manual, result) => {
+                self.ocr_checking = false;
+                self.ocr_status = result.as_ref().err().cloned().unwrap_or_default();
+                match result {
+                    Ok(()) if manual => self.report("文字识别已就绪。现在可以框选图片里的文字了。"),
+                    Ok(()) => (),
+                    Err(e) => self.report(&e),
+                }
+            }
+            Event::Saved(result) => {
+                self.saving = self.saving.saturating_sub(1);
+                match result {
+                    Ok(()) => self.notify("截图已保存。"),
+                    Err(e) => self.report(&e),
+                }
+            }
             Event::Dpi(hwnd, dpi, rect) => {
                 for form in [
                     self.settings.as_mut().map(|w| &mut w.form),
@@ -695,6 +796,9 @@ pub fn run() -> Result<(), String> {
             warning,
             running: true,
             busy: false,
+            ocr_checking: false,
+            ocr_status: String::new(),
+            saving: 0,
             generation: 0,
             visible_generation: 0,
             updates: None,
@@ -735,6 +839,7 @@ pub fn run() -> Result<(), String> {
             app.settings();
         }
         update::signal_startup_ready();
+        app.check_ocr(false);
         SetTimer(hwnd, 1, 24 * 60 * 60 * 1000, None);
         app.check_updates(false);
         while app.running {

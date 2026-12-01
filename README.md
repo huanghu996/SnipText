@@ -6,23 +6,21 @@
 
 | 我想做什么 | 按什么 | 松开鼠标后会怎样 |
 |---|---|---|
-| 截一张图 | **Alt + A** | 图片已经复制好了，可以直接粘贴到聊天框或文档里。 |
+| 截一张图 | **Alt + A** | 鼠标旁会出现工具条。点 **✓ 完成** 复制图片，或点 **保存** 把它存成 PNG。 |
 | 复制图里的字 | **Alt + S** | 复制的是文字，可以粘贴后继续编辑。 |
 | 看中文翻译 | **Alt + Q** | 弹出一个小窗口，上面是原文，下面是简体中文译文。 |
 
-框到一半想取消，按 **Esc** 就行。截图和提取文字装好就能用，第一次翻译时选下面的一种方式。
+开始截图时屏幕会变暗，框里的内容保持原来的亮度。用 **Alt + A** 框好后，也可以点 **提取文字** 或 **翻译** 直接处理同一块选区。按 **Enter** 复制截图，按 **Esc** 或点 **×** 取消。**Alt + S** 和 **Alt + Q** 松开鼠标就执行，省一次点击。
 
 ## 第一次用翻译
 
-**想用在线翻译**，双击任务栏右下角的 SnipText 图标。以 DeepSeek 为例，设置里有三项要填。
+**在线翻译只需要填一次自己的智谱 API Key。**
 
-| 设置里看到的名字 | 填什么 |
-|---|---|
-| 在线 API 地址 | `https://api.deepseek.com/v1` |
-| 模型名称 | 从 DeepSeek 官方文档复制你要用的模型名。[查看模型名](https://api-docs.deepseek.com/) |
-| API 密钥 | 在自己的 DeepSeek 账户中创建并复制的 API Key。 |
+1. 双击任务栏右下角的 SnipText 图标，点「使用智谱免费模型」。
+2. 点「获取智谱密钥」，登录自己的智谱账号，创建并复制一个 API Key。
+3. 回到 SnipText，把它粘贴到「API 密钥」，点「保存设置」。按 **Alt + Q** 框一段外文就能看中文翻译了。
 
-保存后按 **Alt + Q** 框一段外文就能翻译。截图留在电脑上，识别出的文字会发给你选的服务。也可以填写其他兼容服务的地址、模型和密钥，费用按服务商的规则计算。
+内置的模型是 **GLM-4-Flash-250414**。密钥保存在 Windows 凭据管理器里。在线翻译只发送框里识别出的文字，图片留在本机。已有其他兼容服务的地址、模型和密钥也可以继续用。[智谱免费模型说明](https://docs.bigmodel.cn/cn/guide/models/free/glm-4-flash-250414)
 
 **离线翻译**适合只想把英语翻成中文的人，不用申请密钥。
 
@@ -34,9 +32,11 @@
 
 - **换识别语言**。右键点任务栏右下角的 SnipText 图标，选「识别语言」。看日语截图就选日语，看韩语就选韩语。也支持英语、简体中文、繁体中文和俄语。如果图标藏起来了，点时钟旁的小箭头找。
 - **换快捷键**。双击图标打开设置，改掉对应的组合键，点「保存设置」。如果微信或别的软件已经占了某个键，SnipText 会告诉你是哪一个。
+- **挑选截图按钮**。双击图标，在「截图工具条显示哪些按钮」里勾选常用功能，点「保存设置」。至少留一个按钮。即使隐藏了完成或取消，也能用 Enter 和 Esc。
+- **文字识别用不了**。程序启动时会在后台检查。发现识别组件缺失或损坏，会从 GitHub 下载一份并校验。若当时断网，联网后右键托盘图标，点「检查并修复文字识别」。截图、保存图片照常可用。
 - **开机启动和更新**。默认登录 Windows 就会启动，启动时和之后每 24 小时会去 GitHub 看看有没有新版。有更新时，等当前任务结束、相关窗口关掉后再安装。右键图标选「启动与更新」，可以关闭自动更新，也可以点「立即检查」。
 
-平时只有托盘小程序在等快捷键。用到文字识别或离线翻译时才加载模型，用完就退出。两块屏幕的缩放比例可以不同，拖动鼠标时也能跨屏。即使开着 HDR，截下来的图也可以直接贴进普通文档和聊天框。
+平时只有托盘小程序在等快捷键。第一次检查或识别组件变化时，会用一张内置小图试读，读完就退出。平常提取文字和离线翻译也都是用完就释放模型。两块屏幕的缩放比例可以不同，拖动鼠标时也能跨屏。HDR 屏幕上的截图会转成适合普通文档和聊天框的图片。
 
 <details>
 <summary>从源码编译，或发布新版本</summary>
@@ -47,6 +47,7 @@
 cargo test --locked --release
 cargo build --locked --release
 .\scripts\prepare-ocr.ps1
+.\scripts\package-ocr.ps1
 Copy-Item target\release\sniptext.exe dist\SnipText.exe -Force
 .\scripts\collect-notices.ps1
 .\scripts\build-installer.ps1
@@ -54,7 +55,7 @@ Copy-Item target\release\sniptext.exe dist\SnipText.exe -Force
 
 安装包会生成在 `dist/SnipText-Setup-x64.exe`。如果还要制作离线翻译包，安装 Python 3 后运行 `scripts/prepare-offline.ps1`。显示器实机测试用 `cargo test --release live_fp16_monitor -- --ignored --nocapture`，更新与回滚测试用 `scripts/test-update-helper.ps1`。
 
-发布前更新 Cargo.toml 中的版本号并提交对应的 Cargo.lock。创建同版本 GitHub 正式发行版，例如 `v0.1.0`。把主程序另存为 `SnipText-windows-x64.exe`，和安装包、离线包一起上传。已安装的程序会下载这个单独的 exe 来更新。
+发布前更新 Cargo.toml 中的版本号并提交对应的 Cargo.lock。创建同版本 GitHub 正式发行版，把主程序另存为 `SnipText-windows-x64.exe`，和安装包、离线翻译包一起上传。已安装的程序会下载这个单独的 exe 来更新。文字识别修复包叫 `SnipText-ocr-x64.zip`，发布位置、大小和 SHA-256 固定在 `src/ocr_download.rs` 中。更换它时要一起更新这三项。
 
 截图使用 [XCap](https://github.com/nashaofu/xcap) 和 [windows-rs](https://github.com/microsoft/windows-rs)，文字识别使用 [RapidOCR-json](https://github.com/hiroi-sora/RapidOCR-json)，英译中使用 [Argos 模型](https://github.com/argosopentech/argospm-index)。授权说明随各组件一起分发。
 

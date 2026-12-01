@@ -8,6 +8,9 @@ use windows_sys::Win32::{
 };
 
 pub const ACTIONS: [&str; 3] = ["截图", "OCR 并复制", "截图翻译"];
+pub const ZHIPU_BASE: &str = "https://open.bigmodel.cn/api/paas/v4";
+pub const ZHIPU_MODEL: &str = "glm-4-flash-250414";
+pub const ZHIPU_KEYS_PAGE: &str = "https://bigmodel.cn/usercenter/proj-mgmt/apikeys";
 pub const LANGUAGES: [(&str, &str); 6] = [
     ("en", "英语"),
     ("zh-Hans", "简体中文"),
@@ -21,6 +24,7 @@ pub const LANGUAGES: [(&str, &str); 6] = [
 #[serde(default)]
 pub struct Config {
     pub keys: [String; 3],
+    pub toolbar_buttons: [bool; 5],
     pub language: String,
     pub offline: bool,
     pub base: String,
@@ -34,10 +38,11 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             keys: ["Alt+A".into(), "Alt+S".into(), "Alt+Q".into()],
+            toolbar_buttons: [true; 5],
             language: "en".into(),
             offline: false,
-            base: "https://api.deepseek.com/v1".into(),
-            model: String::new(),
+            base: ZHIPU_BASE.into(),
+            model: ZHIPU_MODEL.into(),
             autostart: true,
             auto_update: true,
             update_repo: "huanghu996/SnipText".into(),
@@ -227,5 +232,20 @@ mod tests {
         ] {
             assert!(Chord::parse(bad).is_err(), "{bad}");
         }
+    }
+    #[test]
+    fn older_settings_keep_their_provider_and_show_all_toolbar_buttons() {
+        let old: Config = serde_json::from_str(r#"{"base":"https://example.org/v1","model":"custom","keys":["Alt+X","Alt+Y","Alt+Z"]}"#).unwrap();
+        assert_eq!(old.toolbar_buttons, [true; 5]);
+        assert_eq!(
+            (old.base.as_str(), old.model.as_str()),
+            ("https://example.org/v1", "custom")
+        );
+        assert_eq!(old.keys[0], "Alt+X");
+        let mut new = Config::default();
+        assert_eq!(new.model, ZHIPU_MODEL);
+        new.toolbar_buttons = [true, false, true, true, false];
+        let reloaded: Config = serde_json::from_slice(&serde_json::to_vec(&new).unwrap()).unwrap();
+        assert_eq!(reloaded.toolbar_buttons, new.toolbar_buttons);
     }
 }

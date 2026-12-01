@@ -1,4 +1,6 @@
-use crate::config::{wide, Config, ACTIONS, LANGUAGES};
+use crate::config::{
+    self, wide, Config, ACTIONS, LANGUAGES, ZHIPU_BASE, ZHIPU_KEYS_PAGE, ZHIPU_MODEL,
+};
 use std::{cell::RefCell, mem, ptr};
 use windows_sys::Win32::System::SystemServices::SS_NOPREFIX;
 use windows_sys::Win32::{
@@ -21,11 +23,14 @@ pub const RETRANSLATE: usize = 504;
 pub const SWITCH_MODE: usize = 505;
 pub const OPEN_SETTINGS: usize = 506;
 pub const OPEN_UPDATES: usize = 507;
+pub const APPLY_ZHIPU: usize = 510;
+pub const GET_ZHIPU_KEY: usize = 511;
 pub const SAVE_UPDATES: usize = 508;
 pub const CHECK_UPDATES: usize = 509;
 pub const MENU_SETTINGS: usize = 100;
 pub const MENU_EXIT: usize = 101;
 pub const MENU_UPDATES: usize = 102;
+pub const MENU_REPAIR_OCR: usize = 103;
 pub const MENU_ACTION: usize = 110;
 pub const MENU_LANG: usize = 120;
 pub const CLASS: &str = "SnipText.NativeWindow.1";
@@ -156,7 +161,7 @@ pub unsafe fn tray(hwnd: HWND, icon: HICON, op: u32, info: Option<&str>) -> bool
     Shell_NotifyIconW(op, &n) != 0
 }
 
-pub unsafe fn menu(hwnd: HWND, cfg: &Config) -> usize {
+pub unsafe fn menu(hwnd: HWND, cfg: &Config, checking_ocr: bool) -> usize {
     let menu = CreatePopupMenu();
     let langs = CreatePopupMenu();
     if menu.is_null() || langs.is_null() {
@@ -182,6 +187,12 @@ pub unsafe fn menu(hwnd: HWND, cfg: &Config) -> usize {
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
     AppendMenuW(menu, MF_POPUP, langs as usize, wide("识别语言").as_ptr());
+    let (flags, label) = if checking_ocr {
+        (MF_GRAYED, "正在检查文字识别…")
+    } else {
+        (MF_STRING, "检查并修复文字识别")
+    };
+    AppendMenuW(menu, flags, MENU_REPAIR_OCR, wide(label).as_ptr());
     AppendMenuW(menu, MF_STRING, MENU_SETTINGS, wide("设置…").as_ptr());
     AppendMenuW(menu, MF_STRING, MENU_UPDATES, wide("启动与更新…").as_ptr());
     AppendMenuW(menu, MF_STRING, MENU_EXIT, wide("退出").as_ptr());
@@ -377,6 +388,7 @@ const MODES: [&str; 2] = ["在线 · 多语言译简中", "离线 · 英语译�
 pub struct Settings {
     pub form: Form,
     keys: [HWND; 3],
+    toolbar_buttons: [HWND; 5],
     language: HWND,
     mode: HWND,
     base: HWND,
@@ -385,11 +397,49 @@ pub struct Settings {
     pub feedback: HWND,
 }
 impl Settings {
+    pub fn apply_zhipu(&self) -> Result<(), String> {
+        if get_text(self.base).trim().trim_end_matches('/') != ZHIPU_BASE {
+            let key = config::read_key(ZHIPU_BASE)?;
+            set_text(self.key, &key);
+            unsafe {
+                SendMessageW(self.key, EM_SETMODIFY, 0, 0);
+            }
+        }
+        set_text(self.base, ZHIPU_BASE);
+        set_text(self.model, ZHIPU_MODEL);
+        set_text(
+            self.feedback,
+            "已选智谱免费模型。填入你自己的智谱 API Key，点“保存设置”即可。",
+        );
+        unsafe {
+            SetFocus(self.key);
+        }
+        Ok(())
+    }
+
+    pub fn open_zhipu_keys(&self) {
+        let opened = unsafe {
+            ShellExecuteW(
+                self.form.hwnd,
+                wide("open").as_ptr(),
+                wide(ZHIPU_KEYS_PAGE).as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if opened as isize <= 32 {
+            set_text(
+                self.feedback,
+                &format!("请用浏览器打开 {ZHIPU_KEYS_PAGE} 创建密钥。"),
+            );
+        }
+    }
     pub fn edited_key(&self) -> bool {
         unsafe { SendMessageW(self.key, EM_GETMODIFY, 0, 0) != 0 }
     }
     pub unsafe fn new(cfg: &Config, key: &str, feedback: &str) -> Result<Self, String> {
-        let form = Form::new("截图翻译助手 · 设置", 476, 408)?;
+        let form = Form::new("截图翻译助手 · 设置", 476, 501)?;
         form.label("全局快捷键", [18, 14, 300, 22]);
         let mut keys = [ptr::null_mut(); 3];
         for i in 0..3 {
@@ -422,14 +472,34 @@ impl Settings {
             [140, 257, 316, 26],
             (ES_PASSWORD | ES_AUTOHSCROLL) as u32,
         );
-        let feedback = form.label(feedback, [18, 296, 438, 65]);
-        form.button("启动与更新…", OPEN_UPDATES, [18, 365, 140, 30]);
-        form.button("保存设置", SAVE, [345, 365, 111, 30]);
+        form.button("使用智谱免费模型", APPLY_ZHIPU, [18, 298, 155, 28]);
+        form.button("获取智谱密钥…", GET_ZHIPU_KEY, [184, 298, 147, 28]);
+        form.label("截图工具条显示哪些按钮", [18, 337, 400, 21]);
+        let mut toolbar_buttons = [ptr::null_mut(); 5];
+        for (i, label) in ["完成", "取消", "保存", "提取文字", "翻译"]
+            .iter()
+            .enumerate()
+        {
+            let button = form.control(
+                "BUTTON",
+                label,
+                240 + i,
+                WS_TABSTOP | BS_AUTOCHECKBOX as u32,
+                [18 + i as i32 * 88, 359, 88, 25],
+                0,
+            );
+            SendMessageW(button, BM_SETCHECK, cfg.toolbar_buttons[i] as usize, 0);
+            toolbar_buttons[i] = button;
+        }
+        let feedback = form.label(feedback, [18, 398, 438, 52]);
+        form.button("启动与更新…", OPEN_UPDATES, [18, 458, 140, 30]);
+        form.button("保存设置", SAVE, [345, 458, 111, 30]);
         show(form.hwnd);
         SetFocus(keys[0]);
         Ok(Self {
             form,
             keys,
+            toolbar_buttons,
             language,
             mode,
             base,
@@ -442,6 +512,9 @@ impl Settings {
         (
             Config {
                 keys: self.keys.map(|w| get_text(w).trim().to_string()),
+                toolbar_buttons: self
+                    .toolbar_buttons
+                    .map(|w| unsafe { SendMessageW(w, BM_GETCHECK, 0, 0) != 0 }),
                 language: LANGUAGES[sel(self.language).min(LANGUAGES.len() - 1)]
                     .0
                     .into(),

@@ -6,7 +6,7 @@ use std::{
     io::{BufRead, BufReader, BufWriter, Write},
     mem::{size_of, zeroed},
     os::windows::{io::AsRawHandle, process::CommandExt},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     ptr::null,
     sync::mpsc,
@@ -29,19 +29,95 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 const NO_TEXT: &str = "选区里没有识别到文字。请尝试只框选需要的段落。";
 const TIMEOUT_MESSAGE: &str = "OCR 超时，已结束本次识别。请缩小选区后重试。";
 const DETECTOR_SIDE: usize = 2048;
+const INSTALLER_URL: &str =
+    "https://github.com/huanghu996/SnipText/releases/latest/download/SnipText-Setup-x64.exe";
 
 pub fn recognize(crop: &Crop, lang: &str) -> Result<String, String> {
-    let exe = env::current_exe().map_err(|e| format!("无法找到程序目录：{e}"))?;
-    let directory = exe.parent().ok_or("无法找到程序目录。")?.join("ocr");
-    recognize_in(&directory, crop, lang, TIMEOUT)
+    let directory = crate::ocr_health::engine(None)?;
+    match run_engine(&directory, crop, lang, TIMEOUT) {
+        Ok(text) => Ok(text),
+        Err(Failure::Input(error)) => Err(input_message(error)),
+        Err(Failure::Component(error)) => {
+            crate::ocr_health::log(&error);
+            let repaired = crate::ocr_health::engine(Some(&directory))?;
+            match run_engine(&repaired, crop, lang, TIMEOUT) {
+                Ok(text) => Ok(text),
+                Err(Failure::Input(error)) => Err(input_message(error)),
+                Err(Failure::Component(error)) => {
+                    crate::ocr_health::mark_failed(&repaired, &error);
+                    Err(crate::ocr_health::UNAVAILABLE.into())
+                }
+            }
+        }
+    }
 }
 
-fn recognize_in(
+pub fn prepare() -> Result<(), String> {
+    crate::ocr_health::engine(None).map(|_| ())
+}
+
+fn input_message(error: String) -> String {
+    if error == NO_TEXT || error == TIMEOUT_MESSAGE {
+        return error;
+    }
+    crate::ocr_health::log(&error);
+    "未能识别这张截图。请重新框选文字后再试。".into()
+}
+
+#[derive(Debug)]
+enum Failure {
+    Component(String),
+    Input(String),
+}
+
+impl From<String> for Failure {
+    fn from(value: String) -> Self {
+        Self::Input(value)
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(value: &str) -> Self {
+        Self::Input(value.into())
+    }
+}
+
+pub(crate) fn recognize_in(
     directory: &Path,
     crop: &Crop,
     lang: &str,
     timeout: Duration,
 ) -> Result<String, String> {
+    run_engine(directory, crop, lang, timeout).map_err(|e| match e {
+        Failure::Component(e) | Failure::Input(e) => e,
+    })
+}
+
+pub(crate) fn probe(directory: &Path) -> Result<(), String> {
+    let mut image = png::Decoder::new(&include_bytes!("../tests/ocr_sample.png")[..])
+        .read_info()
+        .map_err(|e| e.to_string())?;
+    let mut rgba = vec![0; image.output_buffer_size()];
+    let frame = image.next_frame(&mut rgba).map_err(|e| e.to_string())?;
+    let crop = Crop {
+        width: frame.width,
+        height: frame.height,
+        rgba,
+    };
+    let recognized = recognize_in(directory, &crop, "en", Duration::from_secs(15))?;
+    if recognized == "Screen capture\nPortable text" {
+        Ok(())
+    } else {
+        Err("OCR built-in sample mismatch".into())
+    }
+}
+
+fn run_engine(
+    directory: &Path,
+    crop: &Crop,
+    lang: &str,
+    timeout: Duration,
+) -> Result<String, Failure> {
     let expected = (crop.width as usize)
         .checked_mul(crop.height as usize)
         .and_then(|n| n.checked_mul(4));
@@ -49,8 +125,9 @@ fn recognize_in(
         return Err("截图像素数据无效。".into());
     }
     let profile = model_profile(lang)?;
+    let engine = check_package(directory, &profile).map_err(Failure::Component)?;
     let job = Job::new()?;
-    let mut worker = Command::new(directory.join("RapidOCR-json.exe"))
+    let mut worker = Command::new(&engine)
         .current_dir(directory)
         .args([
             "--ensureAscii=1",
@@ -66,11 +143,16 @@ fn recognize_in(
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
-        .map_err(|e| format!("无法启动离线 OCR。请确认程序旁的 ocr 文件夹完整。{e}"))?;
+        .map_err(|e| {
+            Failure::Component(format!(
+                "无法启动离线 OCR 引擎 {}。系统错误：{e}",
+                engine.display()
+            ))
+        })?;
     if let Err(e) = job.assign(&worker) {
         let _ = worker.kill();
         let _ = worker.wait();
-        return Err(e);
+        return Err(Failure::Input(e));
     }
     let input = worker.stdin.take().expect("piped stdin");
     let output = worker.stdout.take().expect("piped stdout");
@@ -99,11 +181,11 @@ fn exchange(
     output: ChildStdout,
     crop: &Crop,
     deadline: Instant,
-) -> Result<String, String> {
+) -> Result<String, Failure> {
     let mut output = BufReader::new(output);
     let mut line = String::new();
     loop {
-        read_worker_line(&mut output, &mut line)?;
+        read_worker_line(&mut output, &mut line).map_err(Failure::Component)?;
         if line.trim_end() == "OCR init completed." {
             break;
         }
@@ -127,10 +209,10 @@ fn exchange(
             return Err(TIMEOUT_MESSAGE.into());
         }
         send_region(&mut input, crop, region)?;
-        read_worker_line(&mut output, &mut line)?;
+        read_worker_line(&mut output, &mut line).map_err(Failure::Component)?;
         append_blocks(&line, region.left, region.top, &mut blocks)?;
     }
-    join_blocks(blocks)
+    Ok(join_blocks(blocks)?)
 }
 
 fn send_region(
@@ -319,7 +401,36 @@ fn read_worker_line(reader: &mut BufReader<ChildStdout>, line: &mut String) -> R
     Ok(())
 }
 
-fn model_profile(lang: &str) -> Result<[(&'static str, &'static str); 3], String> {
+fn check_package(directory: &Path, profile: &[(&str, &str)]) -> Result<PathBuf, String> {
+    let engine = directory.join("RapidOCR-json.exe");
+    check_resource(&engine, "OCR 引擎")?;
+    let models = directory.join("models");
+    for &(option, filename) in profile {
+        let kind = if option == "keys" {
+            "OCR 词典"
+        } else {
+            "OCR 模型"
+        };
+        check_resource(&models.join(filename), kind)?;
+    }
+    Ok(engine)
+}
+
+fn check_resource(path: &Path, kind: &str) -> Result<(), String> {
+    let issue = match path.metadata() {
+        Ok(metadata) if metadata.is_file() && metadata.len() > 0 => return Ok(()),
+        Ok(metadata) if metadata.is_file() => format!("{kind}文件为空"),
+        Ok(_) => format!("缺少 {kind}文件"),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => format!("缺少 {kind}"),
+        Err(err) => format!("无法读取 {kind}（系统错误：{err}）"),
+    };
+    Err(format!(
+        "{issue}：{}\n请下载并运行完整安装包：\n{INSTALLER_URL}",
+        path.display()
+    ))
+}
+
+pub(crate) fn model_profile(lang: &str) -> Result<[(&'static str, &'static str); 4], String> {
     let det_v3 = "ch_PP-OCRv3_det_infer.onnx";
     let (det, rec, keys) = match lang {
         "zh-Hans" => (
@@ -342,7 +453,13 @@ fn model_profile(lang: &str) -> Result<[(&'static str, &'static str); 3], String
         ),
         _ => return Err(format!("不支持的 OCR 识别语言：{lang}")),
     };
-    Ok([("det", det), ("rec", rec), ("keys", keys)])
+    // v0.2.0 opens the classification model at startup even when doAngle=0.
+    Ok([
+        ("det", det),
+        ("cls", "ch_ppocr_mobile_v2.0_cls_infer.onnx"),
+        ("rec", rec),
+        ("keys", keys),
+    ])
 }
 
 struct TextBlock {
@@ -447,6 +564,49 @@ impl Drop for Job {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_package_names_each_required_file_without_starting_the_engine() {
+        use std::{
+            fs, process,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("sniptext-ocr-preflight-{}-{nonce}", process::id()));
+        fs::create_dir(&dir).unwrap();
+        let model_dir = dir.join("models");
+        fs::create_dir(&model_dir).unwrap();
+        let profile = model_profile("ja").unwrap();
+        let engine = dir.join("RapidOCR-json.exe");
+        let missing = check_package(&dir, &profile).unwrap_err();
+        assert!(
+            missing.contains("缺少 OCR 引擎")
+                && missing.contains("RapidOCR-json.exe")
+                && missing.contains(INSTALLER_URL)
+        );
+        fs::write(&engine, b"placeholder").unwrap();
+        for (option, file) in profile {
+            let missing = check_package(&dir, &profile).unwrap_err();
+            let description = if option == "keys" {
+                "缺少 OCR 词典"
+            } else {
+                "缺少 OCR 模型"
+            };
+            assert!(
+                missing.contains(description)
+                    && missing.contains(file)
+                    && missing.contains(INSTALLER_URL)
+            );
+            fs::write(model_dir.join(file), b"placeholder").unwrap();
+        }
+        assert_eq!(check_package(&dir, &profile).unwrap(), engine);
+        let english = check_package(&dir, &model_profile("en").unwrap()).unwrap_err();
+        assert!(english.contains("rec_en_PP-OCRv3_infer.onnx"));
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn continuous_content_wider_than_detector_is_not_cut() {

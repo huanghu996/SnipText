@@ -111,7 +111,7 @@ fn http_error(error: ureq::Error) -> String {
     }
 }
 
-fn trusted_download(url: &Url) -> bool {
+pub(crate) fn trusted_download(url: &Url) -> bool {
     url.scheme() == "https"
         && url.port_or_known_default() == Some(443)
         && url.username().is_empty()
