@@ -355,12 +355,7 @@ impl ResultPopup {
         if !self.is_open() {
             return false;
         }
-        let normalized = text
-            .replace("\r\n", "\n")
-            .replace('\r', "\n")
-            .replace('\n', "\r\n")
-            .replace('\0', "�");
-        let content: Vec<u16> = normalized.encode_utf16().chain(Some(0)).collect();
+        let content = edit_text(text);
         unsafe {
             if SetWindowTextW(self.state.body.get(), content.as_ptr()) == 0 {
                 return false;
@@ -373,6 +368,22 @@ impl ResultPopup {
         // translation can give the extra screen space back.
         self.state.arrange(self.state.dpi.get() == 0)
     }
+}
+
+fn edit_text(text: &str) -> Vec<u16> {
+    let mut result = Vec::with_capacity(text.len().saturating_add(1));
+    let mut after_cr = false;
+    for unit in text.encode_utf16() {
+        match unit {
+            10 if after_cr => (),
+            13 | 10 => result.extend_from_slice(&[13, 10]),
+            0 => result.push(0xfffd),
+            _ => result.push(unit),
+        }
+        after_cr = unit == 13;
+    }
+    result.push(0);
+    result
 }
 
 impl Drop for ResultPopup {
@@ -446,7 +457,7 @@ struct MeasuredContent {
 
 impl MeasuredContent {
     fn overflows(&self) -> bool {
-        self.rows > (size(self.parts.body).1 / self.line).max(1)
+        self.rows > size(self.parts.body).1 / self.line
     }
 }
 
@@ -533,18 +544,19 @@ impl State {
             if dpi_changed {
                 replace_font(self.hint.get(), &self.hint_font, new_font(px(12, dpi)));
             }
-            let mut height = px(16, dpi).min(limit).max(1);
+            let minimum = px(12, dpi).max(1);
+            let mut height = px(16, dpi).min(limit).max(minimum);
             loop {
                 let font = new_font(height);
                 let line = font_line_height(self.body.get(), font, height);
-                if font.is_null() || line <= limit || height == 1 {
+                if font.is_null() || line <= limit || height == minimum {
                     self.line_height.set(line);
                     replace_font(self.body.get(), &self.body_font, font);
                     break;
                 }
                 DeleteObject(font);
                 height = ((i64::from(height) * i64::from(limit) / i64::from(line)) as i32)
-                    .clamp(1, height - 1);
+                    .clamp(minimum, height - 1);
             }
         }
     }
@@ -644,13 +656,32 @@ impl State {
             if GetWindowRect(hwnd, &mut frame) == 0 {
                 return false;
             }
-            let border = size(frame).1 - size(client).1;
+            let mut border = size(frame).1 - size(client).1;
+            if size(client).1 == 0 {
+                // A one-pixel frame cannot expose both border edges yet.
+                let mut r: RECT = zeroed();
+                if windows_sys::Win32::UI::HiDpi::AdjustWindowRectExForDpi(
+                    &mut r,
+                    GetWindowLongPtrW(hwnd, GWL_STYLE) as u32,
+                    0,
+                    GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32,
+                    dpi,
+                ) != 0
+                {
+                    border = size(r).1;
+                }
+            }
             let base = self.baseline.get();
             let work = self.work_area.get();
             let maximum = (size(work).1 - border).max(1);
             client.bottom = (size(base).1 - border).clamp(1, maximum);
             ShowScrollBar(body, SB_VERT, 0);
             let mut measured = self.measure(client, dpi);
+            if measured.rows == 1 && measured.overflows() && client.bottom < maximum {
+                let missing = measured.line - size(measured.parts.body).1;
+                client.bottom = (client.bottom + missing + 1).min(maximum);
+                measured = self.measure(client, dpi);
+            }
             if measured.overflows() && client.bottom < maximum {
                 // The native EDIT supplies the actual wrapped line count. A
                 // bounded number of layouts also covers the compact language
@@ -874,6 +905,33 @@ unsafe extern "system" fn child_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn edit_text_preserves_mixed_scripts_and_normalizes_only_linebreaks_and_nul() {
+        let input = "\n简中\r繁中\r\n日本語😀\0\r\r\n\n";
+        let expected: Vec<u16> = "\r\n简中\r\n繁中\r\n日本語😀�\r\n\r\n\r\n"
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        assert_eq!(edit_text(input), expected);
+        assert_eq!(edit_text(""), vec![0]);
+    }
+
+    #[test]
+    fn a_partial_first_line_requires_height_even_when_the_edit_has_one_row() {
+        for dpi in [96, 144, 192, 288] {
+            let line = px(15, dpi);
+            for height in [0, 1, 10, line - 1, line, line + 1] {
+                let area = rect(0, 0, 221, height);
+                let measured = MeasuredContent {
+                    area,
+                    parts: content_layout(221, height, dpi, line),
+                    rows: 1,
+                    line,
+                };
+                assert_eq!(measured.overflows(), height < line);
+            }
+        }
+    }
     #[test]
     fn only_button_presses_dismiss_across_applications() {
         for msg in [
