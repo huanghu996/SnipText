@@ -158,6 +158,7 @@ struct App {
     quitting: bool,
     busy: bool,
     ocr_checking: bool,
+    ocr_ready: bool,
     ocr_status: String,
     ocr_report: Vec<String>,
     saving: usize,
@@ -178,6 +179,14 @@ impl App {
             ui::set_message(s.feedback, text);
         }
         self.notify(text);
+    }
+    // The background engine follows the saved setting, but only once the
+    // components have passed a check, and never while they are being repaired
+    // or the program is being updated.
+    fn sync_ocr_prewarm(&self) {
+        let keep =
+            self.cfg.ocr_prewarm && self.ocr_ready && !self.ocr_checking && !self.installing;
+        ocr::prewarm(keep.then_some(self.cfg.language.as_str()));
     }
     fn settings(&mut self) {
         if let Some(s) = &self.settings {
@@ -266,6 +275,7 @@ impl App {
             self.update_status = "更新设置已保存。".into();
         }
         self.cfg = cfg;
+        self.sync_ocr_prewarm();
         translate::set_online_concurrency(self.cfg.online_concurrency);
         self.run_pending_translation();
         crate::i18n::apply(&self.cfg.ui_language);
@@ -661,7 +671,10 @@ impl App {
                 let mut cfg = self.cfg.clone();
                 cfg.language = LANGUAGES[n - ui::MENU_LANG].0.into();
                 match config::save(&cfg) {
-                    Ok(()) => self.cfg = cfg,
+                    Ok(()) => {
+                        self.cfg = cfg;
+                        self.sync_ocr_prewarm();
+                    }
                     Err(e) => self.report(&e),
                 }
             }
@@ -673,6 +686,7 @@ impl App {
             return;
         }
         self.ocr_checking = true;
+        self.sync_ocr_prewarm();
         self.ocr_status = "正在检查文字识别组件…".into();
         self.ocr_report.clear();
         self.ocr_report.push(self.ocr_status.clone());
@@ -760,6 +774,7 @@ impl App {
         }
         if let Some(staged) = self.staged.take() {
             self.installing = true;
+            self.sync_ocr_prewarm();
             self.notify("正在安装已校验的更新，完成后将自动重新启动。");
             thread::spawn(move || send(Event::Installing(update::install(staged))));
         }
@@ -800,6 +815,8 @@ impl App {
             Event::ScheduledUpdate => self.check_updates(false),
             Event::OcrHealth(manual, result) => {
                 self.ocr_checking = false;
+                self.ocr_ready = result.is_ok();
+                self.sync_ocr_prewarm();
                 self.ocr_status = result
                     .as_ref()
                     .err()
@@ -864,6 +881,7 @@ impl App {
                 Ok(()) => self.running = false,
                 Err(e) => {
                     self.installing = false;
+                    self.sync_ocr_prewarm();
                     self.update_status(&e);
                     self.report(&e);
                 }
@@ -989,6 +1007,7 @@ pub fn run() -> Result<(), String> {
             quitting: false,
             busy: false,
             ocr_checking: false,
+            ocr_ready: false,
             ocr_status: String::new(),
             ocr_report: Vec::new(),
             saving: 0,

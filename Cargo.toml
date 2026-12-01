@@ -1,6 +1,6 @@
 [package]
 name = "sniptext"
-version = "0.1.9"
+version = "0.1.10"
 edition = "2021"
 description = "Windows 原生托盘截图、OCR 与翻译助手"
 
