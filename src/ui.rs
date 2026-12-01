@@ -817,10 +817,10 @@ impl Settings {
             "文字识别　RapidOCR-json 运行 PaddleOCR 模型，ONNX Runtime 推理，OpenCV 处理图像。\r\n",
             "本地翻译　Argos 分发 OPUS-MT 英中模型，CTranslate2 推理，SentencePiece 分词，pySBD 分句。\r\n",
             "配置备份　ring 加密并验证配置备份。"),
-            249, [208, 311, 460, 110], (ES_READONLY | ES_MULTILINE | ES_AUTOVSCROLL) as u32 | WS_VSCROLL);
+            249, [208, 311, 460, 127], (ES_READONLY | ES_MULTILINE | ES_AUTOVSCROLL) as u32 | WS_VSCROLL);
         form.label(
-            "索引见 THIRD-PARTY-NOTICES.txt。组件许可位于 ocr/licenses 和 offline/licenses。",
-            [208, 426, 460, 33],
+            "THIRD-PARTY-NOTICES.txt · ocr/licenses · offline/licenses",
+            [208, 439, 460, 21],
         );
 
         form.building_page.set(None);
