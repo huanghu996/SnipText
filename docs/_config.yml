@@ -1,5 +1,6 @@
 title: SnipText
 description: Windows 上的截图、文字识别和翻译工具
+description_en: Screenshots, OCR and translation for Windows
 lang: zh-CN
 theme: minima
 header_pages:
@@ -9,8 +10,19 @@ header_pages:
   - settings.md
   - faq.md
   - development.md
+header_pages_en:
+  - en/screenshot.md
+  - en/ocr.md
+  - en/translate.md
+  - en/settings.md
+  - en/faq.md
+  - en/development.md
 defaults:
   - scope:
       path: ""
     values:
       layout: page
+  - scope:
+      path: "en"
+    values:
+      lang: en

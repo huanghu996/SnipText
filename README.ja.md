@@ -4,7 +4,7 @@
 
 SnipText は Windows 向けのスクリーンショット・**文字認識（OCR）**・**翻訳**ツールです。タスクトレイに常駐し、ショートカットキーを押して画面の範囲を選択するだけで使えます。
 
-[インストーラーをダウンロード](https://github.com/huanghu996/SnipText/releases/latest/download/SnipText-Setup-x64.exe) · [ドキュメント（中国語）](https://huanghu996.github.io/SnipText/) · [リリース履歴](https://github.com/huanghu996/SnipText/releases)
+[インストーラーをダウンロード](https://github.com/huanghu996/SnipText/releases/latest/download/SnipText-Setup-x64.exe) · [ドキュメント（英語）](https://huanghu996.github.io/SnipText/en/) · [リリース履歴](https://github.com/huanghu996/SnipText/releases)
 
 主な機能：
 
@@ -18,7 +18,7 @@ SnipText は Windows 向けのスクリーンショット・**文字認識（OCR
 
 ## 使い方
 
-詳しい使い方は [ドキュメント 👉](https://huanghu996.github.io/SnipText/)（中国語）をご覧ください。
+詳しい使い方は [ドキュメント 👉](https://huanghu996.github.io/SnipText/en/)（英語）をご覧ください。
 
 SnipText を起動すると、タスクトレイにアイコンが表示されます。ダブルクリックで設定を開き、右クリックでメニューを開きます。
 
@@ -30,7 +30,7 @@ SnipText を起動すると、タスクトレイにアイコンが表示され�
 
 結果ウィンドウは選択範囲の横に表示されます。ウィンドウの外をクリックするか `Esc` を押すと閉じます。
 
-オンラインサービスを設定しなくても、英語から中国語への翻訳はオフラインで使えます。他の言語を翻訳するには、設定の「翻訳」ページでオンラインサービスを追加してください。詳しくは [翻訳](https://huanghu996.github.io/SnipText/translate.html) をご覧ください。
+オンラインサービスを設定しなくても、英語から中国語への翻訳はオフラインで使えます。他の言語を翻訳するには、設定の「翻訳」ページでオンラインサービスを追加してください。詳しくは [翻訳](https://huanghu996.github.io/SnipText/en/translate.html) をご覧ください。
 
 ## ソースからのビルド
 
@@ -40,7 +40,7 @@ Windows x64、安定版 Rust、MSVC Build Tools、Windows SDK が必要です。
 cargo build --locked --release
 ```
 
-テスト、インストーラーの作成、リリース手順については [開発とリリース](https://huanghu996.github.io/SnipText/development.html) をご覧ください。
+テスト、インストーラーの作成、リリース手順については [開発とリリース](https://huanghu996.github.io/SnipText/en/development.html) をご覧ください。
 
 ## 謝辞
 

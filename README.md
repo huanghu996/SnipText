@@ -4,7 +4,7 @@
 
 SnipText is a screenshot, **text recognition (OCR)** and **translation** tool for Windows. It lives in the system tray: press a hotkey, select an area of the screen, and you're done.
 
-[Download installer](https://github.com/huanghu996/SnipText/releases/latest/download/SnipText-Setup-x64.exe) · [Documentation (Chinese)](https://huanghu996.github.io/SnipText/) · [Releases](https://github.com/huanghu996/SnipText/releases)
+[Download installer](https://github.com/huanghu996/SnipText/releases/latest/download/SnipText-Setup-x64.exe) · [Documentation](https://huanghu996.github.io/SnipText/en/) · [Releases](https://github.com/huanghu996/SnipText/releases)
 
 Highlights:
 
@@ -18,7 +18,7 @@ Download and run [SnipText-Setup-x64.exe](https://github.com/huanghu996/SnipText
 
 ## Usage
 
-For the full guide, see the [documentation 👉](https://huanghu996.github.io/SnipText/) (in Chinese).
+For the full guide, see the [documentation 👉](https://huanghu996.github.io/SnipText/en/).
 
 Once SnipText is running, an icon appears in the tray. Double-click it to open the settings; right-click it to open the menu.
 
@@ -30,7 +30,7 @@ Once SnipText is running, an icon appears in the tray. Double-click it to open t
 
 The result window appears next to the selection. Click outside it or press `Esc` to close it.
 
-English-to-Chinese translation works without any online service, even offline. To translate other languages, add an online service on the "Translate" page of the settings; see [Translation](https://huanghu996.github.io/SnipText/translate.html).
+English-to-Chinese translation works without any online service, even offline. To translate other languages, add an online service on the "Translate" page of the settings; see [Translation](https://huanghu996.github.io/SnipText/en/translate.html).
 
 ## Building from source
 
@@ -40,7 +40,7 @@ Requires Windows x64, stable Rust, MSVC Build Tools and the Windows SDK.
 cargo build --locked --release
 ```
 
-For testing, packaging and the release process, see [Development and releases](https://huanghu996.github.io/SnipText/development.html).
+For testing, packaging and the release process, see [Development and releases](https://huanghu996.github.io/SnipText/en/development.html).
 
 ## Acknowledgements
 

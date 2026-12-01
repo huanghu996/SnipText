@@ -63,4 +63,4 @@ Copy-Item target\release\sniptext.exe dist\SnipText.exe -Force
 
 ## 文档
 
-这份文档在仓库的 `docs/` 目录，由 GitHub Pages 发布。在仓库设置的 Pages 里，把来源设为 `main` 分支的 `/docs` 目录。
+这份文档在仓库的 `docs/` 目录，英文版在 `docs/en/`，由 GitHub Pages 发布。在仓库设置的 Pages 里，把来源设为 `main` 分支的 `/docs` 目录。

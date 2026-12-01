@@ -1,0 +1,9 @@
+<footer class="site-footer h-card">
+  <data class="u-url" href="{{ "/" | relative_url }}"></data>
+  <div class="wrapper">
+    <p>
+      {%- if page.lang == "en" -%}{{ site.description_en | escape }}{%- else -%}{{ site.description | escape }}{%- endif -%}
+      · <a href="https://github.com/huanghu996/SnipText">GitHub</a>
+    </p>
+  </div>
+</footer>
