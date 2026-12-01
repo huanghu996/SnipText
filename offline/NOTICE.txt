@@ -1,0 +1,24 @@
+English to Simplified Chinese offline component
+
+Argos Translate distributes the English–Chinese 1.9 model from OPUS-MT.
+Model authors: Jörg Tiedemann and Santhosh Thottingal, “OPUS-MT – Building
+open translation services for the World”, EAMT 2020, Lisbon, Portugal.
+The model weights are distributed under CC BY 4.0. This application uses the
+Argos CTranslate2 conversion and its tokenizer. It does not modify the weights.
+The package's original model README, metadata and license are in licenses/.
+https://github.com/argosopentech/argospm-index
+https://huggingface.co/Helsinki-NLP/opus-mt-en-zh
+https://creativecommons.org/licenses/by/4.0/
+
+Runtime components
+  CPython 3.12.10 — Python Software Foundation and contributors
+  CTranslate2 4.6.0 — OpenNMT, MIT
+  SentencePiece 0.2.1 — Google, Apache License 2.0
+  pySBD 0.3.4 — Nipun Sadvilkar, MIT
+  Intel OpenMP runtime — Intel Corporation
+  NVIDIA cuDNN 9.1.0.70 — NVIDIA Corporation, loader linked by CTranslate2
+  Microsoft Visual C++ runtime — Microsoft Corporation
+License texts and upstream notices are in licenses/.
+
+English sentence segmentation is performed locally by pySBD rules.
+The component can start offline with no user-installed Python, pip, or GPU.

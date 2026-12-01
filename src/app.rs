@@ -1,0 +1,730 @@
+use crate::{
+    capture,
+    config::{self, wide, Chord, Config, ACTIONS, LANGUAGES},
+    ocr, startup, translate, ui, update,
+};
+use std::{
+    collections::HashMap,
+    ptr,
+    sync::{mpsc, OnceLock},
+    thread,
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    System::Threading::{CreateMutexW, GetCurrentThreadId},
+    UI::{
+        HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
+        Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, MOD_NOREPEAT},
+        Shell::{NIM_ADD, NIM_DELETE, NIM_MODIFY},
+        WindowsAndMessaging::*,
+    },
+};
+
+enum Event {
+    Hotkey(i32),
+    Tray,
+    Settings,
+    Command(usize, u16),
+    Close(usize),
+    Explorer,
+    ScheduledUpdate,
+    Checked(String, bool, Result<Option<update::Staged>, String>),
+    Installing(Result<(), String>),
+    Recognized(u64, bool, Result<String, String>),
+    Translated(u64, Result<String, String>),
+}
+static EVENTS: OnceLock<(mpsc::Sender<Event>, u32)> = OnceLock::new();
+static EXPLORER: OnceLock<u32> = OnceLock::new();
+fn send(event: Event) {
+    if let Some((tx, tid)) = EVENTS.get() {
+        if tx.send(event).is_ok() {
+            unsafe {
+                PostThreadMessageW(*tid, ui::WAKE, 0, 0);
+            }
+        }
+    }
+}
+unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match msg {
+        WM_HOTKEY => send(Event::Hotkey(w as i32)),
+        WM_TIMER if w == 1 => send(Event::ScheduledUpdate),
+        ui::SHOW_SETTINGS => send(Event::Settings),
+        ui::TRAY_MSG if l as u32 == WM_LBUTTONDBLCLK => send(Event::Settings),
+        ui::TRAY_MSG if l as u32 == WM_RBUTTONUP || l as u32 == WM_CONTEXTMENU => send(Event::Tray),
+        WM_COMMAND => {
+            if w & 0xffff == IDCANCEL as usize {
+                send(Event::Close(hwnd as usize));
+            } else {
+                send(Event::Command(w & 0xffff, (w >> 16) as u16));
+            }
+        }
+        WM_CLOSE => send(Event::Close(hwnd as usize)),
+        _ if Some(&msg) == EXPLORER.get() => send(Event::Explorer),
+        _ => return DefWindowProcW(hwnd, msg, w, l),
+    }
+    0
+}
+
+// A registration belongs to a chord, so swapping two actions doesn't require a temporary unbind.
+struct Bindings {
+    hwnd: HWND,
+    ids: HashMap<Chord, i32>,
+    next: i32,
+}
+impl Bindings {
+    fn new(hwnd: HWND) -> Self {
+        Self {
+            hwnd,
+            ids: HashMap::new(),
+            next: 1,
+        }
+    }
+    fn add(&mut self, chord: Chord) -> Result<(), String> {
+        if self.ids.contains_key(&chord) {
+            return Ok(());
+        }
+        let mut id = self.next;
+        while self.ids.values().any(|&v| v == id) {
+            id = id % 0xbfff + 1;
+        }
+        self.next = id % 0xbfff + 1;
+        if unsafe { RegisterHotKey(self.hwnd, id, chord.modifiers | MOD_NOREPEAT, chord.key) } == 0
+        {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        self.ids.insert(chord, id);
+        Ok(())
+    }
+    fn retain(&mut self, keep: &[Chord]) {
+        self.ids.retain(|key, id| {
+            if keep.contains(key) {
+                true
+            } else {
+                unsafe {
+                    UnregisterHotKey(self.hwnd, *id);
+                }
+                false
+            }
+        });
+    }
+}
+impl Drop for Bindings {
+    fn drop(&mut self) {
+        self.retain(&[]);
+    }
+}
+struct App {
+    hwnd: HWND,
+    icon: HICON,
+    cfg: Config,
+    bindings: Bindings,
+    settings: Option<ui::Settings>,
+    result: Option<ui::ResultForm>,
+    warning: String,
+    running: bool,
+    busy: bool,
+    generation: u64,
+    visible_generation: u64,
+    updates: Option<ui::UpdateForm>,
+    checking: bool,
+    installing: bool,
+    update_status: String,
+    staged: Option<update::Staged>,
+}
+impl App {
+    fn notify(&self, text: &str) {
+        unsafe {
+            ui::tray(self.hwnd, self.icon, NIM_MODIFY, Some(text));
+        }
+    }
+    fn report(&self, text: &str) {
+        if let Some(s) = &self.settings {
+            ui::set_text(s.feedback, text);
+        }
+        self.notify(text);
+    }
+    fn settings(&mut self) {
+        if let Some(s) = &self.settings {
+            ui::show(s.form.hwnd);
+            return;
+        }
+        let key = match config::read_key(&self.cfg.base) {
+            Ok(k) => k,
+            Err(e) => {
+                self.warning = e;
+                String::new()
+            }
+        };
+        match unsafe { ui::Settings::new(&self.cfg, &key, &self.warning) } {
+            Ok(form) => self.settings = Some(form),
+            Err(e) => ui::error(&e),
+        }
+    }
+    fn apply_settings(&mut self) -> Result<(), String> {
+        let Some(form) = &self.settings else {
+            return Ok(());
+        };
+        let (cfg, key) = form.values(&self.cfg);
+        let edited_key = form.edited_key();
+        let parsed = config::chords(&cfg)?;
+        if !cfg.base.is_empty() {
+            let url = url::Url::parse(&cfg.base).map_err(|_| "请输入完整的 API 地址。")?;
+            let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+            if url.host().is_none()
+                || !(url.scheme() == "https" || url.scheme() == "http" && local)
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.query().is_some()
+                || url.fragment().is_some()
+            {
+                return Err("API 地址须为 HTTPS；本机接口也可使用 HTTP。".into());
+            }
+        } else if !key.is_empty() {
+            return Err("请先填写密钥对应的 API 地址。".into());
+        }
+        let old_chords: Vec<_> = self.bindings.ids.keys().copied().collect();
+        let result = (|| {
+            for (i, &chord) in parsed.iter().enumerate() {
+                self.bindings.add(chord).map_err(|err| {
+                    format!(
+                        "「{}」绑定 {} 失败，请更换组合键。{err}",
+                        ACTIONS[i], cfg.keys[i]
+                    )
+                })?;
+            }
+            let previous = config::read_key(&cfg.base)?;
+            // Switching endpoints never transfers an untouched password field to the new host.
+            let key = if cfg.base != self.cfg.base && !edited_key { previous.clone() } else { key };
+            if previous != key {
+                config::write_key(&cfg.base, &key)?;
+            }
+            if let Err(e) = config::save(&cfg) {
+                if previous != key {
+                    config::write_key(&cfg.base, &previous)?;
+                }
+                return Err(e);
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            self.bindings.retain(&old_chords);
+            return Err(e);
+        }
+        self.bindings.retain(&parsed);
+        self.cfg = cfg;
+        self.warning.clear();
+        if let Some(r) = &self.result {
+            ui::set_sel(r.mode, self.cfg.offline as usize);
+        }
+        self.settings.take();
+        self.notify("设置已保存。");
+        Ok(())
+    }
+    fn action(&mut self, index: usize) {
+        if self.installing {
+            return;
+        }
+        if self.busy && index != 0 {
+            self.notify("上一项识别或翻译正在进行。");
+            return;
+        }
+        let crop = match capture::select_region() {
+            Ok(Some(img)) => img,
+            Ok(None) => return,
+            Err(e) => {
+                self.report(&e);
+                return;
+            }
+        };
+        if index == 0 {
+            if let Err(e) = capture::copy_image(&crop) {
+                self.report(&e);
+            }
+            return;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        let token = self.generation;
+        let translate = index == 2;
+        if translate {
+            if self.result.is_none() {
+                match unsafe { ui::ResultForm::new(&self.cfg) } {
+                    Ok(r) => self.result = Some(r),
+                    Err(e) => {
+                        self.report(&e);
+                        return;
+                    }
+                }
+            }
+            self.visible_generation = token;
+            let r = self.result.as_mut().unwrap();
+            r.update_text(String::new(), String::new());
+            r.language = self.cfg.language.clone();
+            ui::set_sel(r.mode, self.cfg.offline as usize);
+            ui::set_text(r.status, "正在识别选区文字…");
+            r.busy(true);
+            ui::show(r.form.hwnd);
+        }
+        self.busy = true;
+        let lang = self.cfg.language.clone();
+        thread::spawn(move || {
+            send(Event::Recognized(
+                token,
+                translate,
+                ocr::recognize(&crop, &lang),
+            ));
+        });
+    }
+    fn translate(&mut self) {
+        if self.busy {
+            return;
+        }
+        let Some(r) = &mut self.result else { return };
+        if r.source.is_empty() {
+            return;
+        }
+        let offline = r.offline();
+        if offline && r.language != "en" {
+            r.update_text(r.source.clone(), String::new());
+            ui::set_text(
+                r.status,
+                "离线组件支持英语译简体中文。可在上方切换在线翻译。",
+            );
+            r.busy(false);
+            return;
+        }
+        let cfg = self.cfg.clone();
+        let key = if offline {
+            String::new()
+        } else {
+            if cfg.base.is_empty() || cfg.model.is_empty() {
+                ui::set_text(
+                    r.status,
+                    "请点“设置”填写在线 API 地址、模型名和密钥，然后点“重新翻译”。",
+                );
+                r.busy(false);
+                return;
+            }
+            match config::read_key(&cfg.base) {
+                Ok(k) => k,
+                Err(e) => {
+                    ui::set_text(r.status, &e);
+                    r.busy(false);
+                    return;
+                }
+            }
+        };
+        r.update_text(r.source.clone(), String::new());
+        r.busy(true);
+        ui::set_text(
+            r.status,
+            if offline {
+                "正在本机翻译…"
+            } else {
+                "正在请求在线翻译…"
+            },
+        );
+        let source = r.source.clone();
+        let token = self.visible_generation;
+        self.busy = true;
+        thread::spawn(move || {
+            let result = if offline {
+                translate::offline(&source)
+            } else {
+                translate::online(&source, &cfg.base, &cfg.model, &key)
+            };
+            send(Event::Translated(token, result));
+        });
+    }
+    fn command(&mut self, id: usize, notify: u16) {
+        if self.installing {
+            return;
+        }
+        match id {
+            ui::SAVE => {
+                if let Err(e) = self.apply_settings() {
+                    if let Some(s) = &self.settings {
+                        ui::set_text(s.feedback, &e);
+                    }
+                }
+            }
+            ui::OPEN_SETTINGS => self.settings(),
+            ui::OPEN_UPDATES => self.show_updates(),
+            ui::SAVE_UPDATES | ui::CHECK_UPDATES => {
+                if let Err(e) = self.save_updates() {
+                    self.update_status(&e);
+                    return;
+                }
+                if id == ui::CHECK_UPDATES {
+                    self.check_updates(true);
+                } else {
+                    self.updates.take();
+                }
+            }
+            ui::RETRANSLATE => self.translate(),
+            ui::SWITCH_MODE if notify == CBN_SELCHANGE as u16 => {
+                if let Some(r) = &self.result {
+                    let old = self.cfg.offline;
+                    self.cfg.offline = r.offline();
+                    if let Err(e) = config::save(&self.cfg) {
+                        self.cfg.offline = old;
+                        ui::set_sel(r.mode, old as usize);
+                        ui::set_text(r.status, &e);
+                        return;
+                    }
+                }
+                self.translate();
+            }
+            ui::COPY_TRANSLATION | ui::COPY_ORIGINAL => {
+                if let Some(r) = &self.result {
+                    let text = if id == ui::COPY_ORIGINAL {
+                        &r.source
+                    } else {
+                        &r.translation
+                    };
+                    if !text.is_empty() {
+                        match capture::copy_text(text) {
+                            Ok(()) => ui::set_text(r.status, "已复制到剪贴板。"),
+                            Err(e) => ui::set_text(r.status, &e),
+                        }
+                    }
+                }
+            }
+            _ => (),
+        }
+    }
+    fn tray_menu(&mut self) {
+        let id = unsafe { ui::menu(self.hwnd, &self.cfg) };
+        match id {
+            ui::MENU_SETTINGS => self.settings(),
+            ui::MENU_EXIT => self.running = false,
+            ui::MENU_UPDATES => self.show_updates(),
+            n if (ui::MENU_ACTION..ui::MENU_ACTION + 3).contains(&n) => {
+                self.action(n - ui::MENU_ACTION)
+            }
+            n if (ui::MENU_LANG..ui::MENU_LANG + LANGUAGES.len()).contains(&n) => {
+                let mut cfg = self.cfg.clone();
+                cfg.language = LANGUAGES[n - ui::MENU_LANG].0.into();
+                match config::save(&cfg) {
+                    Ok(()) => self.cfg = cfg,
+                    Err(e) => self.report(&e),
+                }
+            }
+            _ => (),
+        }
+    }
+    fn update_status(&mut self, text: &str) {
+        self.update_status = text.to_string();
+        if let Some(u) = &self.updates {
+            ui::set_text(u.status, text);
+            ui::enable(u.check, !self.checking && !self.installing);
+        }
+    }
+    fn show_updates(&mut self) {
+        if let Some(u) = &self.updates {
+            ui::show(u.form.hwnd);
+            return;
+        }
+        match unsafe { ui::UpdateForm::new(&self.cfg, &self.update_status) } {
+            Ok(u) => {
+                ui::enable(u.check, !self.checking && !self.installing);
+                self.updates = Some(u);
+            }
+            Err(e) => self.report(&e),
+        }
+    }
+    fn save_updates(&mut self) -> Result<(), String> {
+        let Some(u) = &self.updates else {
+            return Ok(());
+        };
+        let next = u.values(&self.cfg);
+        let parts: Vec<_> = next.update_repo.split('/').collect();
+        if parts.len() != 2
+            || parts.iter().any(|s| {
+                s.is_empty()
+                    || *s == "."
+                    || *s == ".."
+                    || !s
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+            })
+        {
+            return Err("请输入 GitHub 仓库，如 huanghu996/SnipText。".into());
+        }
+        if next.autostart != self.cfg.autostart {
+            startup::configure(next.autostart)?;
+        }
+        if let Err(e) = config::save(&next) {
+            if next.autostart != self.cfg.autostart {
+                let _ = startup::configure(self.cfg.autostart);
+            }
+            return Err(e);
+        }
+        if next.update_repo != self.cfg.update_repo || !next.auto_update && self.cfg.auto_update {
+            self.staged.take();
+        }
+        self.cfg = next;
+        Ok(())
+    }
+    fn check_updates(&mut self, manual: bool) {
+        if self.checking || self.installing || (!manual && !self.cfg.auto_update) {
+            return;
+        }
+        if self.staged.is_some() {
+            self.update_status("更新已就绪。关闭设置和翻译窗口后将自动安装。");
+            return;
+        }
+        self.checking = true;
+        self.update_status("正在检查 GitHub Releases…");
+        let repo = self.cfg.update_repo.clone();
+        thread::spawn(move || {
+            let result = update::check_and_stage(&repo);
+            send(Event::Checked(repo, manual, result));
+        });
+    }
+    fn install_when_idle(&mut self) {
+        if self.busy
+            || self.installing
+            || self.settings.is_some()
+            || self.result.is_some()
+            || self.updates.is_some()
+        {
+            return;
+        }
+        if let Some(staged) = self.staged.take() {
+            self.installing = true;
+            self.notify("正在安装已校验的更新，完成后将自动重新启动。");
+            thread::spawn(move || send(Event::Installing(update::install(staged))));
+        }
+    }
+    fn handle(&mut self, event: Event) {
+        if self.installing && !matches!(event, Event::Installing(_)) {
+            return;
+        }
+        match event {
+            Event::Hotkey(id) => {
+                if let Some(i) = self.cfg.keys.iter().position(|k| {
+                    Chord::parse(k).ok().and_then(|c| self.bindings.ids.get(&c)) == Some(&id)
+                }) {
+                    self.action(i);
+                }
+            }
+            Event::Tray => self.tray_menu(),
+            Event::Settings => self.settings(),
+            Event::Command(id, n) => self.command(id, n),
+            Event::Explorer => unsafe {
+                ui::tray(self.hwnd, self.icon, NIM_ADD, None);
+            },
+            Event::ScheduledUpdate => self.check_updates(false),
+            Event::Checked(repo, manual, result) => {
+                self.checking = false;
+                if repo != self.cfg.update_repo || !manual && !self.cfg.auto_update {
+                    self.update_status("更新设置已更改。");
+                    return;
+                }
+                match result {
+                    Ok(None) => self.update_status("已是最新正式版。"),
+                    Ok(Some(staged)) => {
+                        self.update_status(&format!(
+                            "{} 版已校验。关闭设置和翻译窗口后将自动安装。",
+                            staged.version
+                        ));
+                        self.staged = Some(staged);
+                    }
+                    Err(e) => self.update_status(&e),
+                }
+            }
+            Event::Installing(out) => match out {
+                Ok(()) => self.running = false,
+                Err(e) => {
+                    self.installing = false;
+                    self.update_status(&e);
+                    self.report(&e);
+                }
+            },
+            Event::Close(w) => {
+                if w == self.hwnd as usize {
+                    self.running = false;
+                }
+                if self
+                    .settings
+                    .as_ref()
+                    .is_some_and(|s| s.form.hwnd as usize == w)
+                {
+                    self.settings.take();
+                }
+                if self
+                    .result
+                    .as_ref()
+                    .is_some_and(|r| r.form.hwnd as usize == w)
+                {
+                    self.result.take();
+                    self.visible_generation = 0;
+                }
+                if self
+                    .updates
+                    .as_ref()
+                    .is_some_and(|u| u.form.hwnd as usize == w)
+                {
+                    self.updates.take();
+                }
+            }
+            Event::Recognized(token, to_translate, out) => {
+                self.busy = false;
+                if !to_translate {
+                    match out.and_then(|text| capture::copy_text(&text)) {
+                        Ok(()) => self.notify("识别文字已复制。"),
+                        Err(e) => self.report(&e),
+                    }
+                } else if self.visible_generation == token {
+                    if let Some(r) = &mut self.result {
+                        match out {
+                            Ok(text) => {
+                                r.update_text(text, String::new());
+                                r.busy(false);
+                                self.translate();
+                            }
+                            Err(e) => {
+                                ui::set_text(r.status, &e);
+                                r.busy(false);
+                            }
+                        }
+                    }
+                }
+            }
+            Event::Translated(token, out) => {
+                self.busy = false;
+                if self.visible_generation == token {
+                    if let Some(r) = &mut self.result {
+                        match out {
+                            Ok(text) => {
+                                r.update_text(r.source.clone(), text);
+                                ui::set_text(r.status, "翻译完成。");
+                            }
+                            Err(e) => ui::set_text(r.status, &e),
+                        }
+                        r.busy(false);
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn run() -> Result<(), String> {
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let mutex = CreateMutexW(ptr::null(), 0, wide("Local\\SnipText.Instance.1").as_ptr());
+        if mutex.is_null() {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let old = FindWindowW(
+                wide(ui::CLASS).as_ptr(),
+                wide("SnipText.Controller").as_ptr(),
+            );
+            if !old.is_null() {
+                PostMessageW(old, ui::SHOW_SETTINGS, 0, 0);
+            }
+            CloseHandle(mutex);
+            return Ok(());
+        }
+        let icon = ui::tray_icon();
+        ui::register(icon, Some(proc))?;
+        let hwnd = ui::window("SnipText.Controller", WS_POPUP, WS_EX_TOOLWINDOW, 0, 0)?;
+        let (tx, rx) = mpsc::channel();
+        let _ = EVENTS.set((tx, GetCurrentThreadId()));
+        let _ = EXPLORER.set(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()));
+        let (cfg, warning) = match config::load() {
+            Ok(c) => (c, String::new()),
+            Err(e) => (Config::default(), e),
+        };
+        let mut app = App {
+            hwnd,
+            icon,
+            cfg,
+            bindings: Bindings::new(hwnd),
+            settings: None,
+            result: None,
+            warning,
+            running: true,
+            busy: false,
+            generation: 0,
+            visible_generation: 0,
+            updates: None,
+            checking: false,
+            installing: false,
+            staged: None,
+            update_status: "从受信任仓库下载正式版本，安装前校验 SHA-256。".into(),
+        };
+        let mut warnings = Vec::new();
+        if !app.warning.is_empty() {
+            warnings.push(app.warning.clone());
+        }
+        for (i, key) in app.cfg.keys.iter().enumerate() {
+            match Chord::parse(key).and_then(|c| {
+                if app.bindings.ids.contains_key(&c) {
+                    Err("与另一个功能重复".into())
+                } else {
+                    app.bindings.add(c)
+                }
+            }) {
+                Ok(()) => (),
+                Err(_) => warnings.push(format!(
+                    "{} 的 {} 无法注册，请在设置中改绑。",
+                    ACTIONS[i], key
+                )),
+            }
+        }
+        app.warning = warnings.join(" ");
+        if app.cfg.autostart {
+            if let Err(e) = startup::configure(true) {
+                app.warning.push_str(&e);
+            }
+        }
+        if !ui::tray(hwnd, icon, NIM_ADD, None) {
+            app.warning.push_str(" 托盘暂时不可用。");
+        }
+        if !app.warning.is_empty() {
+            app.settings();
+        }
+        update::signal_startup_ready();
+        SetTimer(hwnd, 1, 24 * 60 * 60 * 1000, None);
+        app.check_updates(false);
+        while app.running {
+            while let Ok(event) = rx.try_recv() {
+                app.handle(event);
+                if !app.running {
+                    break;
+                }
+            }
+            if !app.running {
+                break;
+            }
+            app.install_when_idle();
+            let mut msg: MSG = std::mem::zeroed();
+            if GetMessageW(&mut msg, ptr::null_mut(), 0, 0) <= 0 {
+                break;
+            }
+            let in_dialog = [
+                app.settings.as_ref().map(|s| s.form.hwnd),
+                app.result.as_ref().map(|r| r.form.hwnd),
+                app.updates.as_ref().map(|u| u.form.hwnd),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|h| {
+                (msg.hwnd == h || IsChild(h, msg.hwnd) != 0) && IsDialogMessageW(h, &mut msg) != 0
+            });
+            if !in_dialog {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        KillTimer(hwnd, 1);
+        ui::tray(hwnd, icon, NIM_DELETE, None);
+        drop(app);
+        DestroyWindow(hwnd);
+        CloseHandle(mutex);
+        Ok(())
+    }
+}

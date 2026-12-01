@@ -1,0 +1,656 @@
+use std::mem::{size_of, zeroed};
+use std::ptr::{copy_nonoverlapping, null, null_mut};
+use std::time::Duration;
+
+use windows_sys::core::w;
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::DataExchange::*;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Memory::{
+    GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT,
+};
+use windows_sys::Win32::System::Ole::{CF_DIB, CF_UNICODETEXT};
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetCapture, ReleaseCapture, SetCapture, SetFocus, VK_ESCAPE,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+#[path = "capture_hdr.rs"]
+mod hdr;
+
+#[derive(Debug, Clone)]
+pub struct Crop {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Pixel(i32, i32);
+
+// Half-open bounds in physical pixels. Display origins may be negative.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Area(i32, i32, i32, i32);
+
+impl Area {
+    fn width(self) -> i32 {
+        self.2 - self.0
+    }
+    fn height(self) -> i32 {
+        self.3 - self.1
+    }
+
+    fn intersection(self, other: Self) -> Option<Self> {
+        let area = Self(
+            self.0.max(other.0),
+            self.1.max(other.1),
+            self.2.min(other.2),
+            self.3.min(other.3),
+        );
+        (area.2 > area.0 && area.3 > area.1).then_some(area)
+    }
+
+    fn translated(self, dx: i32, dy: i32) -> Self {
+        Self(self.0 + dx, self.1 + dy, self.2 + dx, self.3 + dy)
+    }
+
+    fn rect(self) -> RECT {
+        RECT {
+            left: self.0,
+            top: self.1,
+            right: self.2,
+            bottom: self.3,
+        }
+    }
+}
+
+fn selection(start: Pixel, end: Pixel) -> Option<Area> {
+    (start != end).then(|| {
+        Area(
+            start.0.min(end.0),
+            start.1.min(end.1),
+            start.0.max(end.0) + 1,
+            start.1.max(end.1) + 1,
+        )
+    })
+}
+
+struct Tile {
+    area: Area,
+    // Top-down BGRX, shared between the GDI preview and final crop.
+    pixels: Vec<u8>,
+}
+
+fn screenshot_error(error: xcap::XCapError) -> String {
+    format!("无法截取屏幕：{error}")
+}
+
+fn freeze() -> Result<Vec<Tile>, String> {
+    let mut tiles = Vec::new();
+    let profiles = hdr::display_profiles();
+    for monitor in xcap::Monitor::all().map_err(screenshot_error)? {
+        let x = monitor.x().map_err(screenshot_error)?;
+        let y = monitor.y().map_err(screenshot_error)?;
+        let width = monitor.width().map_err(screenshot_error)?;
+        let height = monitor.height().map_err(screenshot_error)?;
+        let name = monitor.name().map_err(screenshot_error)?;
+        let right = i32::try_from(width)
+            .ok()
+            .and_then(|w| x.checked_add(w))
+            .ok_or("显示器宽度无效")?;
+        let bottom = i32::try_from(height)
+            .ok()
+            .and_then(|h| y.checked_add(h))
+            .ok_or("显示器高度无效")?;
+        let bytes = pixel_bytes(width, height)?;
+        let area = Area(x, y, right, bottom);
+        let handle = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL) };
+        if handle.is_null() {
+            return Err("显示器配置已变化，请重新截图".into());
+        }
+        let pixels = match hdr::mapping(&profiles, &name, handle as usize)? {
+            Some(mapping) => hdr::capture(handle as usize, width, height, mapping)
+                .map_err(|e| format!("显示器 {name} HDR 截图失败：{e}"))?,
+            None => {
+                // XCap's GDI backend computes its single-surface byte count in i32.
+                if bytes > i32::MAX as usize {
+                    return Err("单屏像素数超出 GDI 截图库的上限".into());
+                }
+                let image = monitor.capture_image().map_err(screenshot_error)?;
+                if image.dimensions() != (width, height) {
+                    return Err("截图期间显示器分辨率已变化，请重新截图".into());
+                }
+                let mut pixels = image.into_raw();
+                for pixel in pixels.chunks_exact_mut(4) {
+                    pixel.swap(0, 2);
+                }
+                pixels
+            }
+        };
+        tiles.push(Tile { area, pixels });
+    }
+    Ok(tiles)
+}
+
+fn pixel_bytes(width: u32, height: u32) -> Result<usize, String> {
+    let bytes = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(4));
+    bytes
+        .filter(|&n| n > 0 && n <= isize::MAX as usize)
+        .ok_or_else(|| "截图尺寸无效".into())
+}
+
+fn crop_tiles(tiles: &[Tile], area: Area) -> Result<Crop, String> {
+    let width = area.width() as u32;
+    let height = area.height() as u32;
+    let len = pixel_bytes(width, height)?;
+    let mut rgba = Vec::new();
+    rgba.try_reserve_exact(len)
+        .map_err(|_| "内存不足，无法创建选区图片")?;
+    rgba.resize(len, 0);
+    for tile in tiles {
+        if let Some(part) = area.intersection(tile.area) {
+            for y in part.1..part.3 {
+                let src = ((y - tile.area.1) as usize * tile.area.width() as usize
+                    + (part.0 - tile.area.0) as usize)
+                    * 4;
+                let dst = ((y - area.1) as usize * width as usize + (part.0 - area.0) as usize) * 4;
+                let n = part.width() as usize * 4;
+                rgba[dst..dst + n].copy_from_slice(&tile.pixels[src..src + n]);
+            }
+        }
+    }
+    for pixel in rgba.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+        pixel[3] = 255;
+    }
+    Ok(Crop {
+        width,
+        height,
+        rgba,
+    })
+}
+
+struct Overlay {
+    tiles: Vec<Tile>,
+    desktop: Area,
+    start: Option<Pixel>,
+    current: Pixel,
+    chosen: Option<Area>,
+    done: bool,
+}
+
+impl Overlay {
+    fn point(&self, hwnd: HWND, param: LPARAM) -> Pixel {
+        let mut x = param as i16 as i32;
+        let mut y = (param >> 16) as i16 as i32;
+        // Mouse messages pack coordinates in 16 bits. Very wide display
+        // arrangements can exceed this even if each monitor is small.
+        if self.desktop.width() > i16::MAX as i32 || self.desktop.height() > i16::MAX as i32 {
+            let mut pt = POINT { x: 0, y: 0 };
+            unsafe {
+                if GetCursorPos(&mut pt) != 0 && ScreenToClient(hwnd, &mut pt) != 0 {
+                    x = pt.x;
+                    y = pt.y;
+                }
+            }
+        }
+        Pixel(
+            x.clamp(0, self.desktop.width() - 1),
+            y.clamp(0, self.desktop.height() - 1),
+        )
+    }
+
+    fn outline(&self) -> Option<Area> {
+        self.start.and_then(|p| selection(p, self.current))
+    }
+}
+
+fn win_error(operation: &str) -> String {
+    format!("{operation}：{}", std::io::Error::last_os_error())
+}
+
+unsafe fn toggle_outline(hwnd: HWND, dc: HDC, area: Area) {
+    // DrawFocusRect uses one physical pixel. Nested outlines keep the frame
+    // legible on dense displays without repainting the whole desktop.
+    let thickness = unsafe { GetDpiForWindow(hwnd) }.div_ceil(96).clamp(1, 4) as i32;
+    for inset in 0..thickness {
+        if area.width() <= inset * 2 || area.height() <= inset * 2 {
+            break;
+        }
+        let edge = Area(
+            area.0 + inset,
+            area.1 + inset,
+            area.2 - inset,
+            area.3 - inset,
+        );
+        unsafe {
+            DrawFocusRect(dc, &edge.rect());
+        }
+    }
+}
+
+unsafe fn paint(hwnd: HWND, state: &Overlay) {
+    unsafe {
+        let mut ps: PAINTSTRUCT = zeroed();
+        let dc = BeginPaint(hwnd, &mut ps);
+        if !dc.is_null() {
+            FillRect(dc, &ps.rcPaint, GetStockObject(BLACK_BRUSH));
+            for tile in &state.tiles {
+                let area = tile.area.translated(-state.desktop.0, -state.desktop.1);
+                let w = area.width();
+                let h = area.height();
+                let mut info: BITMAPINFO = zeroed();
+                info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+                info.bmiHeader.biWidth = w;
+                info.bmiHeader.biHeight = -h;
+                info.bmiHeader.biPlanes = 1;
+                info.bmiHeader.biBitCount = 32;
+                info.bmiHeader.biCompression = BI_RGB;
+                StretchDIBits(
+                    dc,
+                    area.0,
+                    area.1,
+                    w,
+                    h,
+                    0,
+                    0,
+                    w,
+                    h,
+                    tile.pixels.as_ptr().cast(),
+                    &info,
+                    DIB_RGB_COLORS,
+                    SRCCOPY,
+                );
+            }
+            if let Some(area) = state.outline() {
+                toggle_outline(hwnd, dc, area);
+            }
+        }
+        EndPaint(hwnd, &ps);
+    }
+}
+
+unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        if msg == WM_NCCREATE {
+            let create = &*(lp as *const CREATESTRUCTW);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, create.lpCreateParams as isize);
+        }
+        let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Overlay;
+        if state.is_null() {
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+        match msg {
+            WM_ERASEBKGND => 1,
+            WM_PAINT => {
+                paint(hwnd, &*state);
+                0
+            }
+            WM_LBUTTONDOWN => {
+                let point = (*state).point(hwnd, lp);
+                (*state).start = Some(point);
+                (*state).current = point;
+                SetCapture(hwnd);
+                0
+            }
+            WM_MOUSEMOVE if (*state).start.is_some() => {
+                let point = (*state).point(hwnd, lp);
+                if point != (*state).current {
+                    // XOR only the two borders. No screen-sized blit while dragging.
+                    let old = (*state).outline();
+                    (*state).current = point;
+                    let dc = GetDC(hwnd);
+                    if !dc.is_null() {
+                        for area in [old, (*state).outline()].into_iter().flatten() {
+                            toggle_outline(hwnd, dc, area);
+                        }
+                        ReleaseDC(hwnd, dc);
+                    }
+                }
+                0
+            }
+            WM_LBUTTONUP if (*state).start.is_some() => {
+                (*state).current = (*state).point(hwnd, lp);
+                (*state).chosen = (*state).outline();
+                (*state).done = true;
+                0
+            }
+            WM_KEYDOWN | WM_SYSKEYDOWN if wp == VK_ESCAPE as usize => {
+                (*state).done = true;
+                0
+            }
+            WM_CAPTURECHANGED | WM_CANCELMODE | WM_DISPLAYCHANGE | WM_RBUTTONUP | WM_CLOSE => {
+                (*state).done = true;
+                0
+            }
+            WM_ACTIVATEAPP if wp == 0 => {
+                (*state).done = true;
+                0
+            }
+            WM_NCDESTROY => {
+                (*state).done = true;
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+            _ => DefWindowProcW(hwnd, msg, wp, lp),
+        }
+    }
+}
+
+/// Called on the desktop UI thread, with per-monitor V2 DPI awareness.
+pub fn select_region() -> Result<Option<Crop>, String> {
+    let tiles = freeze()?;
+    let desktop = tiles
+        .iter()
+        .map(|t| t.area)
+        .reduce(|a, b| Area(a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+        .ok_or("未检测到显示器")?;
+    let mut state = Box::new(Overlay {
+        tiles,
+        desktop,
+        start: None,
+        current: Pixel(0, 0),
+        chosen: None,
+        done: false,
+    });
+    unsafe {
+        let instance = GetModuleHandleW(null());
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(overlay_proc),
+            hInstance: instance,
+            hCursor: LoadCursorW(null_mut(), IDC_CROSS),
+            lpszClassName: w!("SnipTranslate.RegionOverlay"),
+            ..zeroed()
+        };
+        if RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
+            return Err(win_error("无法注册框选窗口"));
+        }
+        let hwnd = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            class.lpszClassName,
+            w!("拖动选择截图区域，Esc 取消"),
+            WS_POPUP,
+            desktop.0,
+            desktop.1,
+            desktop.width(),
+            desktop.height(),
+            null_mut(),
+            null_mut(),
+            instance,
+            (&mut *state as *mut Overlay).cast(),
+        );
+        if hwnd.is_null() {
+            return Err(win_error("无法创建框选窗口"));
+        }
+        ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
+        SetFocus(hwnd);
+        UpdateWindow(hwnd);
+        let mut error = None;
+        while !state.done {
+            let mut message: MSG = zeroed();
+            let status = GetMessageW(&mut message, null_mut(), 0, 0);
+            if status <= 0 {
+                if status < 0 {
+                    error = Some(win_error("截图消息循环失败"));
+                } else {
+                    PostQuitMessage(message.wParam as i32);
+                }
+                break;
+            }
+            // A second global shortcut during a drag must not enqueue another
+            // capture behind this one in the controller's event channel.
+            if message.message == WM_HOTKEY {
+                continue;
+            }
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        if GetCapture() == hwnd {
+            ReleaseCapture();
+        }
+        if IsWindow(hwnd) != 0 {
+            DestroyWindow(hwnd);
+        }
+        if let Some(error) = error {
+            return Err(error);
+        }
+    }
+    state
+        .chosen
+        .map(|area| crop_tiles(&state.tiles, area.translated(desktop.0, desktop.1)))
+        .transpose()
+}
+
+struct ClipboardWindow(HWND);
+
+impl Drop for ClipboardWindow {
+    fn drop(&mut self) {
+        unsafe {
+            DestroyWindow(self.0);
+        }
+    }
+}
+
+struct GlobalBlock(HGLOBAL);
+
+impl Drop for GlobalBlock {
+    fn drop(&mut self) {
+        unsafe {
+            GlobalFree(self.0);
+        }
+    }
+}
+
+fn set_clipboard(format: u32, len: usize, fill: impl FnOnce(&mut [u8])) -> Result<(), String> {
+    unsafe {
+        let handle = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, len);
+        if handle.is_null() {
+            return Err(win_error("剪贴板内存不足"));
+        }
+        let block = GlobalBlock(handle);
+        let data = GlobalLock(handle).cast::<u8>();
+        if data.is_null() {
+            return Err(win_error("无法锁定剪贴板内存"));
+        }
+        fill(std::slice::from_raw_parts_mut(data, len));
+        GlobalUnlock(handle);
+
+        // A non-null HWND is required to acquire clipboard ownership when emptying it.
+        let hwnd = CreateWindowExW(
+            0,
+            w!("STATIC"),
+            null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            null_mut(),
+            GetModuleHandleW(null()),
+            null(),
+        );
+        if hwnd.is_null() {
+            return Err(win_error("无法创建剪贴板窗口"));
+        }
+        let _window = ClipboardWindow(hwnd);
+        for attempt in 0..6 {
+            if OpenClipboard(hwnd) != 0 {
+                break;
+            }
+            if attempt == 5 {
+                return Err(win_error("剪贴板正在被其他程序占用"));
+            }
+            std::thread::sleep(Duration::from_millis(12));
+        }
+        let result = if EmptyClipboard() == 0 || SetClipboardData(format, handle).is_null() {
+            Err(win_error("写入剪贴板失败"))
+        } else {
+            // Windows owns and frees the global allocation after SetClipboardData.
+            std::mem::forget(block);
+            Ok(())
+        };
+        CloseClipboard();
+        result
+    }
+}
+
+fn fill_dib(crop: &Crop, data: &mut [u8]) {
+    // CF_DIB starts with a BITMAPINFOHEADER, followed by bottom-up BGRA rows.
+    data[..40].fill(0);
+    data[..4].copy_from_slice(&40u32.to_le_bytes());
+    data[4..8].copy_from_slice(&crop.width.to_le_bytes());
+    data[8..12].copy_from_slice(&crop.height.to_le_bytes());
+    data[12..14].copy_from_slice(&1u16.to_le_bytes());
+    data[14..16].copy_from_slice(&32u16.to_le_bytes());
+    let stride = crop.width as usize * 4;
+    for (dst, src) in data[40..]
+        .chunks_exact_mut(stride)
+        .zip(crop.rgba.rchunks_exact(stride))
+    {
+        dst.copy_from_slice(src);
+        for pixel in dst.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+            pixel[3] = 255;
+        }
+    }
+}
+
+pub fn copy_image(crop: &Crop) -> Result<(), String> {
+    let pixels = pixel_bytes(crop.width, crop.height)?;
+    if pixels != crop.rgba.len() || crop.width > i32::MAX as u32 || crop.height > i32::MAX as u32 {
+        return Err("截图像素长度与尺寸不一致".into());
+    }
+    let len = pixels.checked_add(40).ok_or("截图过大")?;
+    set_clipboard(CF_DIB as u32, len, |data| fill_dib(crop, data))
+}
+
+pub fn copy_text(text: &str) -> Result<(), String> {
+    let normalized = text
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\n', "\r\n")
+        .replace('\0', "�");
+    let units: Vec<u16> = normalized.encode_utf16().chain(Some(0)).collect();
+    set_clipboard(CF_UNICODETEXT as u32, units.len() * 2, |data| unsafe {
+        copy_nonoverlapping(units.as_ptr().cast::<u8>(), data.as_mut_ptr(), data.len());
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "shows the actual selection overlay briefly on an interactive Windows desktop"]
+    fn live_native_rectangle() {
+        use std::time::Instant;
+        use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+        use windows_sys::Win32::UI::HiDpi::{
+            SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        };
+        unsafe {
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+        let tid = unsafe { GetCurrentThreadId() };
+        let started = Instant::now();
+        let input = std::thread::spawn(move || {
+            loop {
+                unsafe {
+                    let hwnd = FindWindowW(w!("SnipTranslate.RegionOverlay"), null());
+                    if !hwnd.is_null()
+                        && GetWindowThreadProcessId(hwnd, null_mut()) == tid
+                        && IsWindowVisible(hwnd) != 0
+                    {
+                        let elapsed = started.elapsed();
+                        // Post only to our own window. No global mouse/keyboard input.
+                        PostMessageW(hwnd, WM_LBUTTONDOWN, 1, (50 << 16) | 50);
+                        PostMessageW(hwnd, WM_MOUSEMOVE, 1, (81 << 16) | 113);
+                        PostMessageW(hwnd, WM_LBUTTONUP, 0, (81 << 16) | 113);
+                        return Some(elapsed);
+                    }
+                    if started.elapsed() >= Duration::from_secs(8) {
+                        PostThreadMessageW(tid, WM_QUIT, 0, 0);
+                        return None;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let crop = select_region().unwrap().unwrap();
+        let elapsed = input
+            .join()
+            .unwrap()
+            .expect("selection window did not appear");
+        assert_eq!((crop.width, crop.height), (64, 32));
+        assert_eq!(crop.rgba.len(), 64 * 32 * 4);
+        eprintln!(
+            "Native selection visible in {:.3}s, selected 64x32",
+            elapsed.as_secs_f64()
+        );
+    }
+
+    #[test]
+    fn full_selection_reaches_edge_and_normalizes_direction() {
+        assert_eq!(selection(Pixel(4, 3), Pixel(0, 0)), Some(Area(0, 0, 5, 4)));
+        assert_eq!(selection(Pixel(2, 2), Pixel(2, 2)), None);
+    }
+
+    #[test]
+    fn mixed_dpi_4k_and_8k_selection_stays_in_physical_pixels() {
+        // An 8K display at 200% left of a 4K display at 150%. The OS returns
+        // physical positions in PMv2, including the secondary display's negative x.
+        let desktop = Area(-7680, 0, 3840, 4320);
+        let rect = selection(Pixel(7660, 40), Pixel(7699, 89))
+            .unwrap()
+            .translated(desktop.0, desktop.1);
+        assert_eq!(rect, Area(-20, 40, 20, 90));
+        assert_eq!(
+            rect.intersection(Area(-7680, 0, 0, 4320)).unwrap().width(),
+            20
+        );
+        assert_eq!(
+            rect.intersection(Area(0, 0, 3840, 2160)).unwrap().width(),
+            20
+        );
+        assert_eq!(pixel_bytes(7680, 4320).unwrap(), 132_710_400);
+    }
+
+    #[test]
+    fn crossing_negative_origin_and_display_gap_preserves_colors() {
+        let left = Tile {
+            area: Area(-2, 0, 0, 1),
+            pixels: vec![1, 2, 3, 0, 10, 20, 30, 0],
+        };
+        let right = Tile {
+            area: Area(0, -1, 1, 1),
+            pixels: vec![4, 5, 6, 0, 40, 50, 60, 0],
+        };
+        let output = crop_tiles(&[left, right], Area(-1, -1, 1, 1)).unwrap();
+        assert_eq!((output.width, output.height), (2, 2));
+        assert_eq!(
+            output.rgba,
+            [0, 0, 0, 255, 6, 5, 4, 255, 30, 20, 10, 255, 60, 50, 40, 255]
+        );
+    }
+
+    #[test]
+    fn clipboard_dib_uses_bottom_up_rows_and_bgr_channels() {
+        let crop = Crop {
+            width: 1,
+            height: 2,
+            rgba: vec![1, 2, 3, 255, 10, 11, 12, 255],
+        };
+        let mut data = vec![0xff; 48];
+        fill_dib(&crop, &mut data);
+        assert_eq!(&data[8..12], &2u32.to_le_bytes());
+        assert_eq!(&data[14..16], &32u16.to_le_bytes());
+        assert_eq!(&data[16..40], &[0; 24]);
+        assert_eq!(&data[40..], &[12, 11, 10, 255, 3, 2, 1, 255]);
+    }
+}

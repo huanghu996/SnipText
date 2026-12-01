@@ -1,0 +1,231 @@
+use serde::{Deserialize, Serialize};
+use std::{fs, path::PathBuf, ptr};
+use windows_sys::Win32::{
+    Foundation::{GetLastError, ERROR_NOT_FOUND},
+    Security::Credentials::*,
+    Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH},
+    UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN},
+};
+
+pub const ACTIONS: [&str; 3] = ["截图", "OCR 并复制", "截图翻译"];
+pub const LANGUAGES: [(&str, &str); 6] = [
+    ("en", "英语"),
+    ("zh-Hans", "简体中文"),
+    ("zh-Hant", "繁體中文"),
+    ("ja", "日本語"),
+    ("ko", "한국어"),
+    ("ru", "Русский"),
+];
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Config {
+    pub keys: [String; 3],
+    pub language: String,
+    pub offline: bool,
+    pub base: String,
+    pub model: String,
+    pub autostart: bool,
+    pub auto_update: bool,
+    pub update_repo: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            keys: ["Alt+A".into(), "Alt+S".into(), "Alt+Q".into()],
+            language: "en".into(),
+            offline: false,
+            base: "https://api.deepseek.com/v1".into(),
+            model: String::new(),
+            autostart: true,
+            auto_update: true,
+            update_repo: "huanghu996/SnipText".into(),
+        }
+    }
+}
+
+pub fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Chord {
+    pub modifiers: u32,
+    pub key: u32,
+}
+
+impl Chord {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        let mut modifiers = 0;
+        let mut key = None;
+        for token in s.split('+').map(|v| v.trim().to_ascii_uppercase()) {
+            let modifier = match token.as_str() {
+                "ALT" => MOD_ALT,
+                "CTRL" | "CONTROL" => MOD_CONTROL,
+                "SHIFT" => MOD_SHIFT,
+                "WIN" => MOD_WIN,
+                _ => 0,
+            };
+            if modifier != 0 {
+                if modifiers & modifier != 0 {
+                    return Err("组合键中有重复的修饰键。".into());
+                }
+                modifiers |= modifier;
+                continue;
+            }
+            let vk = match token.as_str() {
+                "SPACE" => 0x20,
+                "PRINTSCREEN" | "PRTSC" => 0x2c,
+                v if v.len() == 1 && v.as_bytes()[0].is_ascii_alphanumeric() => {
+                    v.as_bytes()[0] as u32
+                }
+                v if v.starts_with('F') => v[1..]
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| (1..=24).contains(n))
+                    .map(|n| 0x6f + n)
+                    .ok_or_else(|| "功能键范围为 F1 到 F24。".to_string())?,
+                _ => {
+                    return Err(format!(
+                        "无法识别快捷键「{s}」。例如 Alt+A 或 Ctrl+Shift+F8。"
+                    ))
+                }
+            };
+            if key.replace(vk).is_some() {
+                return Err("请仅指定一个主键。".into());
+            }
+        }
+        let key = key.ok_or("组合键缺少字母、数字或功能键。")?;
+        if modifiers == 0 && key != 0x2c && !(0x70..=0x87).contains(&key) {
+            return Err("字母、数字和空格需要配合 Alt、Ctrl、Shift 或 Win。".into());
+        }
+        Ok(Self { modifiers, key })
+    }
+}
+
+pub fn chords(cfg: &Config) -> Result<[Chord; 3], String> {
+    let [a, b, c] = &cfg.keys;
+    let parsed = [Chord::parse(a)?, Chord::parse(b)?, Chord::parse(c)?];
+    if parsed[0] == parsed[1] || parsed[1] == parsed[2] || parsed[0] == parsed[2] {
+        return Err("三个功能需要使用不同的快捷键。".into());
+    }
+    Ok(parsed)
+}
+
+fn location() -> Result<PathBuf, String> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(|p| PathBuf::from(p).join("SnipText").join("settings.json"))
+        .ok_or_else(|| "无法找到当前用户的本地配置目录。".into())
+}
+
+pub fn load() -> Result<Config, String> {
+    match fs::read(location()?) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("读取设置失败：{e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+        Err(e) => Err(format!("读取设置失败：{e}")),
+    }
+}
+
+pub fn save(cfg: &Config) -> Result<(), String> {
+    let path = location()?;
+    fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("new");
+    let bytes = serde_json::to_vec_pretty(cfg).map_err(|e| e.to_string())?;
+    fs::write(&tmp, bytes).map_err(|e| format!("写入设置失败：{e}"))?;
+    let source = wide(&tmp.to_string_lossy());
+    let dest = wide(&path.to_string_lossy());
+    if unsafe {
+        MoveFileExW(
+            source.as_ptr(),
+            dest.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    } == 0
+    {
+        return Err(format!("保存设置失败：{}", std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+fn credential_name(base: &str) -> Vec<u16> {
+    wide(&format!("SnipText/{}", base.trim_end_matches('/')))
+}
+
+pub fn read_key(base: &str) -> Result<String, String> {
+    let target = credential_name(base);
+    let mut value = ptr::null_mut();
+    unsafe {
+        if CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut value) == 0 {
+            return if GetLastError() == ERROR_NOT_FOUND {
+                Ok(String::new())
+            } else {
+                Err(format!(
+                    "读取 Windows 凭据失败：{}",
+                    std::io::Error::last_os_error()
+                ))
+            };
+        }
+        let data = if (*value).CredentialBlobSize == 0 {
+            Vec::new()
+        } else {
+            std::slice::from_raw_parts(
+                (*value).CredentialBlob,
+                (*value).CredentialBlobSize as usize,
+            )
+            .to_vec()
+        };
+        CredFree(value.cast());
+        String::from_utf8(data).map_err(|_| "API 密钥格式无效。".into())
+    }
+}
+
+pub fn write_key(base: &str, secret: &str) -> Result<(), String> {
+    let mut target = credential_name(base);
+    unsafe {
+        if secret.is_empty() {
+            if CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) != 0
+                || GetLastError() == ERROR_NOT_FOUND
+            {
+                return Ok(());
+            }
+        } else {
+            let mut cred: CREDENTIALW = std::mem::zeroed();
+            cred.Type = CRED_TYPE_GENERIC;
+            cred.Persist = CRED_PERSIST_LOCAL_MACHINE;
+            cred.TargetName = target.as_mut_ptr();
+            cred.CredentialBlob = secret.as_ptr() as *mut u8;
+            cred.CredentialBlobSize = secret.len() as u32;
+            if CredWriteW(&cred, 0) != 0 {
+                return Ok(());
+            }
+        }
+    }
+    Err(format!(
+        "保存 Windows 凭据失败：{}",
+        std::io::Error::last_os_error()
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn defaults_and_conflicts() {
+        let mut cfg = Config::default();
+        assert_eq!(chords(&cfg).unwrap().map(|c| c.key), [65, 83, 81]);
+        cfg.keys[1] = " a + ALT ".into();
+        assert!(chords(&cfg).is_err());
+        assert!(Chord::parse("Shift+F24").is_ok());
+        for bad in [
+            "Alt+F25",
+            "Ctrl+Alt",
+            "A",
+            "Alt++A",
+            "Alt+S+Q",
+            "Ctrl+Ctrl+Z",
+        ] {
+            assert!(Chord::parse(bad).is_err(), "{bad}");
+        }
+    }
+}
