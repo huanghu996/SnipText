@@ -560,6 +560,11 @@ mod tests {
         let tid = unsafe { GetCurrentThreadId() };
         let started = Instant::now();
         let input = std::thread::spawn(move || {
+            // Windows rescales cross-context synthetic mouse coordinates.
+            // Post test events in the same physical coordinate space as the overlay.
+            unsafe {
+                SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            }
             loop {
                 unsafe {
                     let hwnd = FindWindowW(w!("SnipTranslate.RegionOverlay"), null());

@@ -1,6 +1,6 @@
 use crate::config::{wide, Config, ACTIONS, LANGUAGES};
+use std::{cell::RefCell, mem, ptr};
 use windows_sys::Win32::System::SystemServices::SS_NOPREFIX;
-use std::{mem, ptr};
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
@@ -206,33 +206,66 @@ pub struct Form {
     pub hwnd: HWND,
     font: HFONT,
     dpi: i32,
+    logical_size: [i32; 2],
+    children: RefCell<Vec<(HWND, [i32; 4])>>,
 }
 impl Form {
     unsafe fn new(title: &str, width: i32, height: i32) -> Result<Self, String> {
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
         let hwnd = window(title, style, WS_EX_CONTROLPARENT, 200, 200)?;
-        let dpi = GetDpiForWindow(hwnd).max(96) as i32;
-        let mut rect = RECT {
-            left: 0,
-            top: 0,
-            right: width * dpi / 96,
-            bottom: height * dpi / 96,
+        let mut form = Self {
+            hwnd,
+            font: ptr::null_mut(),
+            dpi: 96,
+            logical_size: [width, height],
+            children: Default::default(),
         };
+        let mut position = mem::zeroed();
+        GetWindowRect(hwnd, &mut position);
+        form.rescale(GetDpiForWindow(hwnd).max(96), position);
+        Ok(form)
+    }
+    pub unsafe fn rescale(&mut self, actual_dpi: u32, position: RECT) {
+        let [width, height] = self.logical_size;
+        let mut rect: RECT = mem::zeroed();
         windows_sys::Win32::UI::HiDpi::AdjustWindowRectExForDpi(
             &mut rect,
-            style,
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
             0,
             WS_EX_CONTROLPARENT,
-            dpi as u32,
+            actual_dpi,
         );
+        let frame_w = rect.right - rect.left;
+        let frame_h = rect.bottom - rect.top;
+        let monitor = MonitorFromRect(&position, MONITOR_DEFAULTTONEAREST);
+        let mut info: MONITORINFO = mem::zeroed();
+        info.cbSize = mem::size_of_val(&info) as u32;
+        let mut dpi = actual_dpi as i32;
+        let mut x = position.left;
+        let mut y = position.top;
+        if GetMonitorInfoW(monitor, &mut info) != 0 {
+            let area = info.rcWork;
+            dpi = dpi
+                .min((area.right - area.left - frame_w) * 96 / width)
+                .min((area.bottom - area.top - frame_h) * 96 / height)
+                .max(1);
+            x = x.clamp(
+                area.left,
+                (area.right - (width * dpi / 96 + frame_w)).max(area.left),
+            );
+            y = y.clamp(
+                area.top,
+                (area.bottom - (height * dpi / 96 + frame_h)).max(area.top),
+            );
+        }
         SetWindowPos(
-            hwnd,
+            self.hwnd,
             ptr::null_mut(),
-            0,
-            0,
-            rect.right - rect.left,
-            rect.bottom - rect.top,
-            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            x,
+            y,
+            width * dpi / 96 + frame_w,
+            height * dpi / 96 + frame_h,
+            SWP_NOZORDER | SWP_NOACTIVATE,
         );
         let font = CreateFontW(
             -14 * dpi / 96,
@@ -250,7 +283,24 @@ impl Form {
             0,
             wide("Microsoft YaHei UI").as_ptr(),
         );
-        Ok(Self { hwnd, font, dpi })
+        for &(child, logical) in self.children.borrow().iter() {
+            let [x, y, w, h] = logical.map(|n| n * dpi / 96);
+            SetWindowPos(
+                child,
+                ptr::null_mut(),
+                x,
+                y,
+                w,
+                h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            SendMessageW(child, WM_SETFONT, font as usize, 1);
+        }
+        if !self.font.is_null() {
+            DeleteObject(self.font);
+        }
+        self.font = font;
+        self.dpi = dpi;
     }
     unsafe fn control(
         &self,
@@ -277,6 +327,7 @@ impl Form {
             ptr::null(),
         );
         SendMessageW(child, WM_SETFONT, self.font as usize, 1);
+        self.children.borrow_mut().push((child, rect));
         child
     }
     unsafe fn label(&self, text: &str, rect: [i32; 4]) -> HWND {

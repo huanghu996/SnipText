@@ -26,6 +26,7 @@ enum Event {
     Settings,
     Command(usize, u16),
     Close(usize),
+    Dpi(usize, u32, RECT),
     Explorer,
     ScheduledUpdate,
     Checked(String, bool, Result<Option<update::Staged>, String>),
@@ -47,6 +48,11 @@ fn send(event: Event) {
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
         WM_HOTKEY => send(Event::Hotkey(w as i32)),
+        WM_DPICHANGED if l != 0 => send(Event::Dpi(
+            hwnd as usize,
+            (w & 0xffff) as u32,
+            *(l as *const RECT),
+        )),
         WM_TIMER if w == 1 => send(Event::ScheduledUpdate),
         ui::SHOW_SETTINGS => send(Event::Settings),
         ui::TRAY_MSG if l as u32 == WM_LBUTTONDBLCLK => send(Event::Settings),
@@ -183,18 +189,27 @@ impl App {
             return Err("请先填写密钥对应的 API 地址。".into());
         }
         let old_chords: Vec<_> = self.bindings.ids.keys().copied().collect();
+        let mut unavailable = Vec::new();
         let result = (|| {
             for (i, &chord) in parsed.iter().enumerate() {
-                self.bindings.add(chord).map_err(|err| {
-                    format!(
-                        "「{}」绑定 {} 失败，请更换组合键。{err}",
-                        ACTIONS[i], cfg.keys[i]
-                    )
-                })?;
+                if let Err(err) = self.bindings.add(chord) {
+                    if Chord::parse(&self.cfg.keys[i]).ok() == Some(chord) {
+                        unavailable.push(cfg.keys[i].clone());
+                    } else {
+                        return Err(format!(
+                            "「{}」绑定 {} 失败，请更换组合键。{err}",
+                            ACTIONS[i], cfg.keys[i]
+                        ));
+                    }
+                }
             }
             let previous = config::read_key(&cfg.base)?;
             // Switching endpoints never transfers an untouched password field to the new host.
-            let key = if cfg.base != self.cfg.base && !edited_key { previous.clone() } else { key };
+            let key = if cfg.base != self.cfg.base && !edited_key {
+                previous.clone()
+            } else {
+                key
+            };
             if previous != key {
                 config::write_key(&cfg.base, &key)?;
             }
@@ -212,12 +227,19 @@ impl App {
         }
         self.bindings.retain(&parsed);
         self.cfg = cfg;
-        self.warning.clear();
+        self.warning = if unavailable.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "{} 正被占用。可从托盘使用对应功能，或修改快捷键。",
+                unavailable.join("、")
+            )
+        };
         if let Some(r) = &self.result {
             ui::set_sel(r.mode, self.cfg.offline as usize);
         }
         self.settings.take();
-        self.notify("设置已保存。");
+        self.notify(&format!("设置已保存。{}", self.warning));
         Ok(())
     }
     fn action(&mut self, index: usize) {
@@ -350,6 +372,8 @@ impl App {
             ui::OPEN_SETTINGS => self.settings(),
             ui::OPEN_UPDATES => self.show_updates(),
             ui::SAVE_UPDATES | ui::CHECK_UPDATES => {
+                let old_repo = self.cfg.update_repo.clone();
+                let was_on = self.cfg.auto_update;
                 if let Err(e) = self.save_updates() {
                     self.update_status(&e);
                     return;
@@ -358,6 +382,9 @@ impl App {
                     self.check_updates(true);
                 } else {
                     self.updates.take();
+                    if self.cfg.auto_update && (!was_on || old_repo != self.cfg.update_repo) {
+                        self.check_updates(false);
+                    }
                 }
             }
             ui::RETRANSLATE => self.translate(),
@@ -515,10 +542,30 @@ impl App {
                 ui::tray(self.hwnd, self.icon, NIM_ADD, None);
             },
             Event::ScheduledUpdate => self.check_updates(false),
+            Event::Dpi(hwnd, dpi, rect) => {
+                for form in [
+                    self.settings.as_mut().map(|w| &mut w.form),
+                    self.result.as_mut().map(|w| &mut w.form),
+                    self.updates.as_mut().map(|w| &mut w.form),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if form.hwnd as usize == hwnd {
+                        unsafe {
+                            form.rescale(dpi, rect);
+                        }
+                        break;
+                    }
+                }
+            }
             Event::Checked(repo, manual, result) => {
                 self.checking = false;
                 if repo != self.cfg.update_repo || !manual && !self.cfg.auto_update {
                     self.update_status("更新设置已更改。");
+                    if repo != self.cfg.update_repo {
+                        self.check_updates(false);
+                    }
                     return;
                 }
                 match result {

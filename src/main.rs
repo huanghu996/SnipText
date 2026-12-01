@@ -4,10 +4,10 @@ mod app;
 mod capture;
 mod config;
 mod ocr;
+mod startup;
 mod translate;
 mod ui;
 mod update;
-mod startup;
 
 fn main() {
     if let Err(err) = app::run() {

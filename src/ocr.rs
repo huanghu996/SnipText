@@ -11,7 +11,7 @@ use std::{
     ptr::null,
     sync::mpsc,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE},
@@ -27,6 +27,8 @@ use windows_sys::Win32::{
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 const NO_TEXT: &str = "选区里没有识别到文字。请尝试只框选需要的段落。";
+const TIMEOUT_MESSAGE: &str = "OCR 超时，已结束本次识别。请缩小选区后重试。";
+const DETECTOR_SIDE: usize = 2048;
 
 pub fn recognize(crop: &Crop, lang: &str) -> Result<String, String> {
     let exe = env::current_exe().map_err(|e| format!("无法找到程序目录：{e}"))?;
@@ -73,16 +75,15 @@ fn recognize_in(
     let input = worker.stdin.take().expect("piped stdin");
     let output = worker.stdout.take().expect("piped stdout");
 
+    let deadline = Instant::now() + timeout;
     thread::scope(|scope| {
         let (tx, rx) = mpsc::channel();
         scope.spawn(move || {
-            let _ = tx.send(exchange(input, output, crop));
+            let _ = tx.send(exchange(input, output, crop, deadline));
         });
         let result = match rx.recv_timeout(timeout) {
             Ok(result) => result,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                Err("OCR 超时，已结束本次识别。请缩小选区后重试。".into())
-            }
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(TIMEOUT_MESSAGE.into()),
             Err(mpsc::RecvTimeoutError::Disconnected) => Err("OCR 工作线程意外退出。".into()),
         };
         // v0.2.0 keeps reading and writing errors on stdin EOF. Always terminate it.
@@ -93,7 +94,12 @@ fn recognize_in(
     })
 }
 
-fn exchange(input: ChildStdin, output: ChildStdout, crop: &Crop) -> Result<String, String> {
+fn exchange(
+    input: ChildStdin,
+    output: ChildStdout,
+    crop: &Crop,
+    deadline: Instant,
+) -> Result<String, String> {
     let mut output = BufReader::new(output);
     let mut line = String::new();
     loop {
@@ -103,21 +109,55 @@ fn exchange(input: ChildStdin, output: ChildStdout, crop: &Crop) -> Result<Strin
         }
     }
     let mut input = BufWriter::new(input);
+    let mut regions = Vec::new();
+    let full = Region {
+        left: 0,
+        top: 0,
+        width: crop.width as usize,
+        height: crop.height as usize,
+    };
+    if full.width.max(full.height) > DETECTOR_SIDE {
+        group_large_image(crop, full, 0, deadline, &mut regions)?;
+    } else {
+        regions.push(full);
+    }
+    let mut blocks = Vec::new();
+    for region in regions {
+        if Instant::now() >= deadline {
+            return Err(TIMEOUT_MESSAGE.into());
+        }
+        send_region(&mut input, crop, region)?;
+        read_worker_line(&mut output, &mut line)?;
+        append_blocks(&line, region.left, region.top, &mut blocks)?;
+    }
+    join_blocks(blocks)
+}
+
+fn send_region(
+    input: &mut BufWriter<ChildStdin>,
+    crop: &Crop,
+    region: Region,
+) -> Result<(), String> {
     let io_error = |e| format!("无法发送截图给 OCR：{e}");
     input.write_all(br#"{"image_base64":""#).map_err(io_error)?;
     {
-        let mut base64 = EncoderWriter::new(&mut input, &STANDARD);
+        let mut base64 = EncoderWriter::new(&mut *input, &STANDARD);
         {
-            let mut png = png::Encoder::new(&mut base64, crop.width, crop.height);
+            let mut png = png::Encoder::new(&mut base64, region.width as u32, region.height as u32);
             png.set_color(png::ColorType::Rgba);
             png.set_depth(png::BitDepth::Eight);
             png.set_compression(png::Compression::Fast);
             let mut writer = png
                 .write_header()
                 .map_err(|e| format!("无法创建截图 PNG：{e}"))?;
-            writer
-                .write_image_data(&crop.rgba)
+            let mut rows = writer
+                .stream_writer_with_size(16 * 1024)
                 .map_err(|e| format!("无法编码截图：{e}"))?;
+            for y in region.top..region.top + region.height {
+                rows.write_all(region.row(crop, y)).map_err(io_error)?;
+            }
+            rows.finish()
+                .map_err(|e| format!("无法完成截图编码：{e}"))?;
             writer
                 .finish()
                 .map_err(|e| format!("无法完成截图编码：{e}"))?;
@@ -127,9 +167,144 @@ fn exchange(input: ChildStdin, output: ChildStdout, crop: &Crop) -> Result<Strin
     input
         .write_all(b"\"}\n")
         .and_then(|_| input.flush())
-        .map_err(io_error)?;
-    read_worker_line(&mut output, &mut line)?;
-    parse_result(&line)
+        .map_err(io_error)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Region {
+    left: usize,
+    top: usize,
+    width: usize,
+    height: usize,
+}
+
+impl Region {
+    fn row(self, crop: &Crop, y: usize) -> &[u8] {
+        let start = (y * crop.width as usize + self.left) * 4;
+        &crop.rgba[start..start + self.width * 4]
+    }
+}
+
+// Keep solid padding around text, and cut exclusively through wide stripes of
+// exactly the background color. Complex photographs keep the single-image path.
+fn group_large_image(
+    crop: &Crop,
+    region: Region,
+    depth: u8,
+    deadline: Instant,
+    out: &mut Vec<Region>,
+) -> Result<(), String> {
+    let background = &crop.rgba[0..4];
+    let solid_row = background.repeat(region.width);
+    let mut xs = vec![false; region.width];
+    let mut ys = vec![false; region.height];
+    let mut remaining_columns = xs.len();
+    for (dy, occupied_row) in ys.iter_mut().enumerate() {
+        if dy % 128 == 0 && Instant::now() >= deadline {
+            return Err(TIMEOUT_MESSAGE.into());
+        }
+        let row = region.row(crop, region.top + dy);
+        if row == solid_row {
+            continue;
+        }
+        *occupied_row = true;
+        if remaining_columns > 0 {
+            for (pixel, occupied_column) in row.chunks_exact(4).zip(&mut xs) {
+                if !*occupied_column && pixel != background {
+                    *occupied_column = true;
+                    remaining_columns -= 1;
+                }
+            }
+        }
+    }
+    let Some(x) = occupied_span(&xs) else {
+        return Ok(());
+    };
+    let y = occupied_span(&ys).expect("an occupied column implies an occupied row");
+    let area = Region {
+        left: region.left + x.start,
+        top: region.top + y.start,
+        width: x.len(),
+        height: y.len(),
+    };
+    if depth < 4 && area.width.max(area.height) > DETECTOR_SIDE {
+        let horizontal = whitespace_cut(&ys[y], 48);
+        let vertical = whitespace_cut(&xs[x], 96);
+        if let Some(split) =
+            horizontal.filter(|_| area.height > DETECTOR_SIDE || vertical.is_none())
+        {
+            group_large_image(
+                crop,
+                Region {
+                    height: split,
+                    ..area
+                },
+                depth + 1,
+                deadline,
+                out,
+            )?;
+            group_large_image(
+                crop,
+                Region {
+                    top: area.top + split,
+                    height: area.height - split,
+                    ..area
+                },
+                depth + 1,
+                deadline,
+                out,
+            )?;
+            return Ok(());
+        }
+        if let Some(split) = vertical {
+            group_large_image(
+                crop,
+                Region {
+                    width: split,
+                    ..area
+                },
+                depth + 1,
+                deadline,
+                out,
+            )?;
+            group_large_image(
+                crop,
+                Region {
+                    left: area.left + split,
+                    width: area.width - split,
+                    ..area
+                },
+                depth + 1,
+                deadline,
+                out,
+            )?;
+            return Ok(());
+        }
+    }
+    out.push(area);
+    Ok(())
+}
+
+fn occupied_span(ink: &[bool]) -> Option<std::ops::Range<usize>> {
+    let first = ink.iter().position(|&present| present)?;
+    let last = ink.iter().rposition(|&present| present)?;
+    Some(first.saturating_sub(12)..(last + 13).min(ink.len()))
+}
+
+fn whitespace_cut(ink: &[bool], minimum: usize) -> Option<usize> {
+    let mut start = 0;
+    let mut candidates = Vec::new();
+    for (index, &occupied) in ink.iter().enumerate() {
+        if occupied {
+            if start > 0 && index - start >= minimum {
+                candidates.push((index + start) / 2);
+            }
+            start = index + 1;
+        }
+    }
+    candidates
+        .into_iter()
+        .min_by_key(|at| at.abs_diff(ink.len() / 2))
 }
 
 fn read_worker_line(reader: &mut BufReader<ChildStdout>, line: &mut String) -> Result<(), String> {
@@ -170,52 +345,64 @@ fn model_profile(lang: &str) -> Result<[(&'static str, &'static str); 3], String
     Ok([("det", det), ("rec", rec), ("keys", keys)])
 }
 
-fn parse_result(line: &str) -> Result<String, String> {
+struct TextBlock {
+    x: i64,
+    y: i64,
+    text: String,
+}
+
+fn append_blocks(
+    line: &str,
+    x: usize,
+    y: usize,
+    result: &mut Vec<TextBlock>,
+) -> Result<(), String> {
     let json: Value = serde_json::from_str(line).map_err(|_| "OCR 返回了无法读取的结果。")?;
     match json["code"].as_u64() {
         Some(100) => {
             let blocks = json["data"].as_array().ok_or("OCR 返回了无效的文字块。")?;
-            let mut lines: Vec<_> = blocks
-                .iter()
-                .filter_map(|block| {
-                    let text = block["text"].as_str()?.trim();
-                    if text.is_empty() {
-                        return None;
-                    }
-                    let point = &block["box"][0];
-                    Some((
-                        point[1].as_i64().unwrap_or(0),
-                        point[0].as_i64().unwrap_or(0),
-                        text,
-                    ))
+            result.extend(blocks.iter().filter_map(|block| {
+                let text = block["text"].as_str()?.trim();
+                if text.is_empty() {
+                    return None;
+                }
+                let point = &block["box"][0];
+                Some(TextBlock {
+                    y: y as i64 + point[1].as_i64().unwrap_or(0),
+                    x: x as i64 + point[0].as_i64().unwrap_or(0),
+                    text: text.into(),
                 })
-                .collect();
-            lines.sort_by_key(|&(y, x, _)| (y, x));
-            if lines.is_empty() {
-                return Err(NO_TEXT.into());
-            }
-            Ok(lines
-                .into_iter()
-                .map(|(_, _, text)| text)
-                .collect::<Vec<_>>()
-                .join("\n"))
+            }));
+            Ok(())
         }
-        Some(101) => Err(NO_TEXT.into()),
+        Some(101) => Ok(()),
         Some(code) => Err(format!("离线 OCR 识别失败（错误码 {code}）。")),
         None => Err("OCR 返回了无效的状态码。".into()),
     }
 }
 
-// Terminate the engine even if the tray process is closed during recognition.
-struct Job(HANDLE);
+fn join_blocks(mut blocks: Vec<TextBlock>) -> Result<String, String> {
+    if blocks.is_empty() {
+        return Err(NO_TEXT.into());
+    }
+    blocks.sort_by_key(|block| (block.y, block.x));
+    Ok(blocks
+        .into_iter()
+        .map(|block| block.text)
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+// Terminate local workers even if the tray process is closed during an operation.
+pub(crate) struct Job(HANDLE);
 
 impl Job {
-    fn new() -> Result<Self, String> {
+    pub(crate) fn new() -> Result<Self, String> {
         unsafe {
             let handle = CreateJobObjectW(null(), null());
             if handle.is_null() {
                 return Err(format!(
-                    "无法创建 OCR 作业：{}",
+                    "无法创建本地工作进程作业：{}",
                     std::io::Error::last_os_error()
                 ));
             }
@@ -230,7 +417,7 @@ impl Job {
             ) == 0
             {
                 return Err(format!(
-                    "无法配置 OCR 作业：{}",
+                    "无法配置本地工作进程作业：{}",
                     std::io::Error::last_os_error()
                 ));
             }
@@ -238,10 +425,10 @@ impl Job {
         }
     }
 
-    fn assign(&self, child: &Child) -> Result<(), String> {
+    pub(crate) fn assign(&self, child: &Child) -> Result<(), String> {
         if unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle()) } == 0 {
             return Err(format!(
-                "无法管理 OCR 进程：{}",
+                "无法管理本地工作进程：{}",
                 std::io::Error::last_os_error()
             ));
         }
@@ -262,28 +449,75 @@ mod tests {
     use super::*;
 
     #[test]
+    fn continuous_content_wider_than_detector_is_not_cut() {
+        let width = 2500;
+        let mut crop = Crop {
+            width,
+            height: 80,
+            rgba: vec![255; width as usize * 80 * 4],
+        };
+        // A continuous rule spans the full image. Trimming the vertical padding is safe.
+        let start = 32 * width as usize * 4;
+        crop.rgba[start..start + width as usize * 4].fill(0);
+        let mut out = Vec::new();
+        let full = Region {
+            left: 0,
+            top: 0,
+            width: width as usize,
+            height: 80,
+        };
+        group_large_image(&crop, full, 0, Instant::now() + TIMEOUT, &mut out).unwrap();
+        assert_eq!(
+            out,
+            [Region {
+                left: 0,
+                top: 20,
+                width: width as usize,
+                height: 25
+            }]
+        );
+    }
+
+    #[test]
     fn result_retains_reading_order_and_reports_empty_input() {
         let response = r#"{"code":100,"data":[{"text":"second","box":[[12,72]]},{"text":"first","box":[[14,10]]}]}"#;
-        assert_eq!(parse_result(response).unwrap(), "first\nsecond");
-        assert_eq!(parse_result(r#"{"code":101}"#).unwrap_err(), NO_TEXT);
-        assert!(parse_result("garbled").is_err());
+        let mut blocks = Vec::new();
+        append_blocks(response, 0, 0, &mut blocks).unwrap();
+        append_blocks(r#"{"code":101}"#, 0, 0, &mut blocks).unwrap();
+        assert_eq!(join_blocks(blocks).unwrap(), "first\nsecond");
+        assert_eq!(join_blocks(Vec::new()).unwrap_err(), NO_TEXT);
+        assert!(append_blocks("garbled", 0, 0, &mut Vec::new()).is_err());
         assert!(model_profile("unknown").is_err());
+    }
+
+    fn load_png(bytes: &[u8]) -> Crop {
+        let mut reader = png::Decoder::new(bytes).read_info().unwrap();
+        let mut rgba = vec![0; reader.output_buffer_size()];
+        let frame = reader.next_frame(&mut rgba).unwrap();
+        assert_eq!(frame.color_type, png::ColorType::Rgba);
+        Crop {
+            width: frame.width,
+            height: frame.height,
+            rgba,
+        }
+    }
+
+    #[test]
+    #[ignore = "Requires the published engine in dist/ocr; run scripts/prepare-ocr.ps1 first"]
+    fn packaged_engine_reads_sparse_8k_text_in_spatial_order() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("dist/ocr");
+        let crop = load_png(include_bytes!("../tests/ocr_8k.png"));
+        assert_eq!(
+            recognize_in(&directory, &crop, "en", TIMEOUT).unwrap(),
+            "Small readable text\nCenter of the screen\nBottom right corner"
+        );
     }
 
     #[test]
     #[ignore = "Requires the published engine in dist/ocr; run scripts/prepare-ocr.ps1 first"]
     fn packaged_engine_handles_two_lines_blank_image_and_timeout() {
         let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("dist/ocr");
-        let png = include_bytes!("../tests/ocr_sample.png");
-        let mut reader = png::Decoder::new(&png[..]).read_info().unwrap();
-        let mut rgba = vec![0; reader.output_buffer_size()];
-        let frame = reader.next_frame(&mut rgba).unwrap();
-        assert_eq!(frame.color_type, png::ColorType::Rgba);
-        let mut crop = Crop {
-            width: frame.width,
-            height: frame.height,
-            rgba,
-        };
+        let mut crop = load_png(include_bytes!("../tests/ocr_sample.png"));
         assert_eq!(
             recognize_in(&directory, &crop, "en", TIMEOUT).unwrap(),
             "Screen capture\nPortable text"
