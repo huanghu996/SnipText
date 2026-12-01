@@ -17,11 +17,6 @@ pub const TRAY_MSG: u32 = WM_APP + 11;
 pub const SHOW_SETTINGS: u32 = WM_APP + 12;
 pub const WAKE: u32 = WM_APP + 13;
 pub const SAVE: usize = 501;
-pub const COPY_TRANSLATION: usize = 502;
-pub const COPY_ORIGINAL: usize = 503;
-pub const RETRANSLATE: usize = 504;
-pub const SWITCH_MODE: usize = 505;
-pub const OPEN_SETTINGS: usize = 506;
 pub const OPEN_UPDATES: usize = 507;
 pub const APPLY_ZHIPU: usize = 510;
 pub const GET_ZHIPU_KEY: usize = 511;
@@ -60,7 +55,7 @@ fn get_text(hwnd: HWND) -> String {
 fn sel(hwnd: HWND) -> usize {
     unsafe { SendMessageW(hwnd, CB_GETCURSEL, 0, 0).max(0) as usize }
 }
-pub fn set_sel(hwnd: HWND, index: usize) {
+fn set_sel(hwnd: HWND, index: usize) {
     unsafe {
         SendMessageW(hwnd, CB_SETCURSEL, index, 0);
     }
@@ -597,69 +592,5 @@ impl UpdateForm {
                 .into(),
             ..cfg.clone()
         }
-    }
-}
-
-pub struct ResultForm {
-    pub form: Form,
-    pub original: HWND,
-    pub translated: HWND,
-    pub status: HWND,
-    pub mode: HWND,
-    pub retry: HWND,
-    pub copy: HWND,
-    pub source: String,
-    pub translation: String,
-    pub language: String,
-}
-impl ResultForm {
-    pub unsafe fn new(cfg: &Config) -> Result<Self, String> {
-        let form = Form::new("截图翻译助手 · 翻译", 506, 394)?;
-        form.label("翻译模式", [16, 16, 75, 22]);
-        let mode = form.combo(
-            SWITCH_MODE,
-            &MODES,
-            cfg.offline as usize,
-            [92, 11, 228, 110],
-        );
-        form.button("设置…", OPEN_SETTINGS, [403, 10, 85, 26]);
-        let multiline = (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32 | WS_VSCROLL;
-        form.label("原文", [16, 52, 100, 21]);
-        let original = form.edit("", 220, [16, 75, 472, 89], multiline);
-        form.label("简体中文", [16, 175, 160, 21]);
-        let translated = form.edit("", 221, [16, 199, 472, 90], multiline);
-        let status = form.label("", [16, 298, 472, 48]);
-        let retry = form.button("重新翻译", RETRANSLATE, [16, 350, 104, 30]);
-        form.button("复制原文", COPY_ORIGINAL, [261, 350, 103, 30]);
-        let copy = form.button("复制译文", COPY_TRANSLATION, [375, 350, 113, 30]);
-        Ok(Self {
-            form,
-            original,
-            translated,
-            status,
-            mode,
-            retry,
-            copy,
-            source: String::new(),
-            translation: String::new(),
-            language: cfg.language.clone(),
-        })
-    }
-    pub fn update_text(&mut self, src: String, out: String) {
-        fn crlf(value: &str) -> String {
-            value.replace("\r\n", "\n").replace('\n', "\r\n")
-        }
-        set_text(self.original, &crlf(&src));
-        set_text(self.translated, &crlf(&out));
-        self.source = src;
-        self.translation = out;
-        enable(self.copy, !self.translation.is_empty());
-    }
-    pub fn busy(&self, busy: bool) {
-        enable(self.mode, !busy);
-        enable(self.retry, !busy && !self.source.is_empty());
-    }
-    pub fn offline(&self) -> bool {
-        sel(self.mode) == 1
     }
 }

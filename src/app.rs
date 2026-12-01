@@ -2,7 +2,7 @@ use crate::{
     capture,
     config::{self, wide, Chord, Config, ACTIONS, LANGUAGES},
     ocr,
-    ocr_popup::OcrPopup,
+    ocr_popup::ResultPopup,
     save_image, startup, translate, ui, update,
 };
 use std::{
@@ -26,7 +26,7 @@ enum Event {
     Hotkey(i32),
     Tray,
     Settings,
-    Command(usize, u16),
+    Command(usize),
     Close(usize),
     Dpi(usize, u32, RECT),
     Explorer,
@@ -65,7 +65,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             if w & 0xffff == IDCANCEL as usize {
                 send(Event::Close(hwnd as usize));
             } else {
-                send(Event::Command(w & 0xffff, (w >> 16) as u16));
+                send(Event::Command(w & 0xffff));
             }
         }
         WM_CLOSE => send(Event::Close(hwnd as usize)),
@@ -129,8 +129,7 @@ struct App {
     cfg: Config,
     bindings: Bindings,
     settings: Option<ui::Settings>,
-    result: Option<ui::ResultForm>,
-    ocr_popup: Option<(u64, OcrPopup)>,
+    result_popup: Option<(u64, ResultPopup)>,
     warning: String,
     running: bool,
     busy: bool,
@@ -138,7 +137,6 @@ struct App {
     ocr_status: String,
     saving: usize,
     generation: u64,
-    visible_generation: u64,
     updates: Option<ui::UpdateForm>,
     checking: bool,
     installing: bool,
@@ -251,9 +249,6 @@ impl App {
                 unavailable.join("、")
             )
         };
-        if let Some(r) = &self.result {
-            ui::set_sel(r.mode, self.cfg.offline as usize);
-        }
         self.settings.take();
         self.notify(&format!("设置已保存。{}", self.warning));
         Ok(())
@@ -268,7 +263,7 @@ impl App {
         }
         use capture::CaptureAction;
         // Hide the previous result before the desktop is frozen for the next selection.
-        self.ocr_popup.take();
+        self.result_popup.take();
         let selection = if index == 0 {
             let [copy, cancel, save, ocr, translate] = self.cfg.toolbar_buttons;
             capture::select_with_toolbar(&capture::ToolbarOptions {
@@ -323,41 +318,23 @@ impl App {
         self.generation = self.generation.wrapping_add(1);
         let token = self.generation;
         let translate = matches!(action, CaptureAction::Translate);
-        if translate {
-            if self.result.is_none() {
-                match unsafe { ui::ResultForm::new(&self.cfg) } {
-                    Ok(r) => self.result = Some(r),
-                    Err(e) => {
-                        self.report(&e);
-                        return;
-                    }
-                }
-            }
-            self.visible_generation = token;
-            let r = self.result.as_mut().unwrap();
-            r.update_text(String::new(), String::new());
-            r.language = self.cfg.language.clone();
-            ui::set_sel(r.mode, self.cfg.offline as usize);
-            ui::set_text(
-                r.status,
-                if self.ocr_checking {
-                    "正在准备文字识别，准备好后会自动翻译…"
-                } else {
-                    "正在识别选区文字…"
-                },
-            );
-            r.busy(true);
-            ui::show(r.form.hwnd);
+        let title = if translate {
+            "翻译结果"
         } else {
-            let status = if self.ocr_checking {
-                "正在准备文字识别…"
-            } else {
-                "正在识别文字…"
-            };
-            match OcrPopup::show(self.hwnd, area, status) {
-                Ok(popup) => self.ocr_popup = Some((token, popup)),
-                Err(_) => self.notify("未能显示结果窗口，识别到的文字仍会复制到剪贴板。"),
+            "文字识别结果"
+        };
+        let status = if self.ocr_checking {
+            "正在准备文字识别…"
+        } else {
+            "正在识别选区文字…"
+        };
+        match ResultPopup::show(self.hwnd, area, title, status) {
+            Ok(popup) => self.result_popup = Some((token, popup)),
+            Err(error) if translate => {
+                self.report(&error);
+                return;
             }
+            Err(_) => self.notify("未能显示结果窗口，识别到的文字仍会复制到剪贴板。"),
         }
         self.busy = true;
         let lang = self.cfg.language.clone();
@@ -369,68 +346,38 @@ impl App {
             ));
         });
     }
-    fn translate(&mut self) {
-        if self.busy {
+    fn active_popup(&self, token: u64) -> Option<&ResultPopup> {
+        self.result_popup
+            .as_ref()
+            .filter(|(id, popup)| *id == token && popup.is_open())
+            .map(|(_, popup)| popup)
+    }
+    fn start_translation(&mut self, token: u64, source: String) {
+        let Some(popup) = self.active_popup(token) else {
             return;
-        }
-        let Some(r) = &mut self.result else { return };
-        if r.source.is_empty() {
-            return;
-        }
-        let offline = r.offline();
-        if offline && !translate::supports_offline(&r.language, &r.source) {
-            r.update_text(r.source.clone(), String::new());
-            ui::set_text(
-                r.status,
-                "离线组件支持英语译简体中文。可在上方切换在线翻译。",
-            );
-            r.busy(false);
-            return;
-        }
-        let cfg = self.cfg.clone();
-        let key = if offline {
-            String::new()
-        } else {
-            if cfg.base.is_empty() || cfg.model.is_empty() {
-                ui::set_text(
-                    r.status,
-                    "请点“设置”，选择“使用智谱免费模型”，填入自己的 API Key 并保存，再点“重新翻译”。",
-                );
-                r.busy(false);
-                return;
-            }
-            match config::read_key(&cfg.base) {
-                Ok(k) => k,
-                Err(e) => {
-                    ui::set_text(r.status, &e);
-                    r.busy(false);
-                    return;
-                }
-            }
         };
-        r.update_text(r.source.clone(), String::new());
-        r.busy(true);
-        ui::set_text(
-            r.status,
-            if offline {
-                "正在本机翻译…"
-            } else {
-                "正在请求在线翻译…"
-            },
-        );
-        let source = r.source.clone();
-        let token = self.visible_generation;
+        let cfg = self.cfg.clone();
+        if cfg.offline && !translate::supports_offline(&cfg.language, &source) {
+            popup.set_text("离线翻译支持英语译简中。可以在托盘设置中切换到在线翻译，再次框选。");
+            return;
+        }
+        if !cfg.offline && (cfg.base.is_empty() || cfg.model.is_empty()) {
+            popup.set_text("请在托盘设置中选择翻译服务并保存，再次框选即可翻译。");
+            return;
+        }
+        popup.set_text("正在翻译…");
         self.busy = true;
         thread::spawn(move || {
-            let result = if offline {
+            let result = if cfg.offline {
                 translate::offline(&source)
             } else {
-                translate::online(&source, &cfg.base, &cfg.model, &key)
+                config::read_key(&cfg.base)
+                    .and_then(|key| translate::online(&source, &cfg.base, &cfg.model, &key))
             };
             send(Event::Translated(token, result));
         });
     }
-    fn command(&mut self, id: usize, notify: u16) {
+    fn command(&mut self, id: usize) {
         if self.installing {
             return;
         }
@@ -442,7 +389,6 @@ impl App {
                     }
                 }
             }
-            ui::OPEN_SETTINGS => self.settings(),
             ui::APPLY_ZHIPU => {
                 if let Some(s) = &self.settings {
                     if let Err(error) = s.apply_zhipu() {
@@ -469,35 +415,6 @@ impl App {
                     self.updates.take();
                     if self.cfg.auto_update && (!was_on || old_repo != self.cfg.update_repo) {
                         self.check_updates(false);
-                    }
-                }
-            }
-            ui::RETRANSLATE => self.translate(),
-            ui::SWITCH_MODE if notify == CBN_SELCHANGE as u16 => {
-                if let Some(r) = &self.result {
-                    let old = self.cfg.offline;
-                    self.cfg.offline = r.offline();
-                    if let Err(e) = config::save(&self.cfg) {
-                        self.cfg.offline = old;
-                        ui::set_sel(r.mode, old as usize);
-                        ui::set_text(r.status, &e);
-                        return;
-                    }
-                }
-                self.translate();
-            }
-            ui::COPY_TRANSLATION | ui::COPY_ORIGINAL => {
-                if let Some(r) = &self.result {
-                    let text = if id == ui::COPY_ORIGINAL {
-                        &r.source
-                    } else {
-                        &r.translation
-                    };
-                    if !text.is_empty() {
-                        match capture::copy_text(text) {
-                            Ok(()) => ui::set_text(r.status, "已复制到剪贴板。"),
-                            Err(e) => ui::set_text(r.status, &e),
-                        }
                     }
                 }
             }
@@ -610,8 +527,7 @@ impl App {
             || self.saving > 0
             || self.installing
             || self.settings.is_some()
-            || self.result.is_some()
-            || self.ocr_popup.as_ref().is_some_and(|(_, p)| p.is_open())
+            || self.result_popup.as_ref().is_some_and(|(_, p)| p.is_open())
             || self.updates.is_some()
         {
             return;
@@ -636,7 +552,7 @@ impl App {
             }
             Event::Tray => self.tray_menu(),
             Event::Settings => self.settings(),
-            Event::Command(id, n) => self.command(id, n),
+            Event::Command(id) => self.command(id),
             Event::Explorer => unsafe {
                 ui::tray(self.hwnd, self.icon, NIM_ADD, None);
             },
@@ -660,7 +576,6 @@ impl App {
             Event::Dpi(hwnd, dpi, rect) => {
                 for form in [
                     self.settings.as_mut().map(|w| &mut w.form),
-                    self.result.as_mut().map(|w| &mut w.form),
                     self.updates.as_mut().map(|w| &mut w.form),
                 ]
                 .into_iter()
@@ -715,14 +630,6 @@ impl App {
                     self.settings.take();
                 }
                 if self
-                    .result
-                    .as_ref()
-                    .is_some_and(|r| r.form.hwnd as usize == w)
-                {
-                    self.result.take();
-                    self.visible_generation = 0;
-                }
-                if self
                     .updates
                     .as_ref()
                     .is_some_and(|u| u.form.hwnd as usize == w)
@@ -743,7 +650,7 @@ impl App {
                         },
                         Err(e) => (e, ""),
                     };
-                    match self.ocr_popup.as_mut() {
+                    match self.result_popup.as_mut() {
                         Some((id, popup)) if *id == token => {
                             popup.set_text(&message);
                         }
@@ -754,17 +661,12 @@ impl App {
                         }),
                         _ => (),
                     }
-                } else if self.visible_generation == token {
-                    if let Some(r) = &mut self.result {
-                        match out {
-                            Ok(text) => {
-                                r.update_text(text, String::new());
-                                r.busy(false);
-                                self.translate();
-                            }
-                            Err(e) => {
-                                ui::set_text(r.status, &e);
-                                r.busy(false);
+                } else {
+                    match out {
+                        Ok(source) => self.start_translation(token, source),
+                        Err(error) => {
+                            if let Some(popup) = self.active_popup(token) {
+                                popup.set_text(&error);
                             }
                         }
                     }
@@ -772,17 +674,9 @@ impl App {
             }
             Event::Translated(token, out) => {
                 self.busy = false;
-                if self.visible_generation == token {
-                    if let Some(r) = &mut self.result {
-                        match out {
-                            Ok(text) => {
-                                r.update_text(r.source.clone(), text);
-                                ui::set_text(r.status, "翻译完成。");
-                            }
-                            Err(e) => ui::set_text(r.status, &e),
-                        }
-                        r.busy(false);
-                    }
+                if let Some(popup) = self.active_popup(token) {
+                    let message = out.unwrap_or_else(|error| error);
+                    popup.set_text(&message);
                 }
             }
         }
@@ -823,8 +717,7 @@ pub fn run() -> Result<(), String> {
             cfg,
             bindings: Bindings::new(hwnd),
             settings: None,
-            result: None,
-            ocr_popup: None,
+            result_popup: None,
             warning,
             running: true,
             busy: false,
@@ -832,7 +725,6 @@ pub fn run() -> Result<(), String> {
             ocr_status: String::new(),
             saving: 0,
             generation: 0,
-            visible_generation: 0,
             updates: None,
             checking: false,
             installing: false,
@@ -891,7 +783,6 @@ pub fn run() -> Result<(), String> {
             }
             let in_dialog = [
                 app.settings.as_ref().map(|s| s.form.hwnd),
-                app.result.as_ref().map(|r| r.form.hwnd),
                 app.updates.as_ref().map(|u| u.form.hwnd),
             ]
             .into_iter()

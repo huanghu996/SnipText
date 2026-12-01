@@ -38,7 +38,7 @@ pub fn online(text: &str, base: &str, model: &str, key: &str) -> Result<String, 
         return Err("没有可翻译的文字。".into());
     }
     if model.trim().is_empty() {
-        return Err("请先在设置中填写在线模型名称。".into());
+        return Err("请在设置中填写在线模型名称，保存后再次框选。".into());
     }
     let url = completions_url(base)?;
     let key = key.trim();
@@ -47,9 +47,7 @@ pub fn online(text: &str, base: &str, model: &str, key: &str) -> Result<String, 
         && url.host_str() == Some("open.bigmodel.cn")
         && url.port_or_known_default() == Some(443)
     {
-        return Err(
-            "请点“设置”里的“获取智谱密钥”，填入自己的智谱 API Key，保存后再点“重新翻译”。".into(),
-        );
+        return Err("请在设置中点击“获取智谱密钥”，填入自己的智谱 API Key，保存后再次框选。".into());
     }
     let agent = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(60))
@@ -112,7 +110,7 @@ fn status_message(status: u16) -> String {
         401 | 403 => "请检查密钥和模型访问权限。",
         404 => "请检查接口地址和模型名称。",
         429 => "请求过于频繁或额度已用完。",
-        500..=599 => "服务暂时不可用，请稍后重试。",
+        500..=599 => "服务暂时不可用，请稍后再次框选。",
         _ => "请检查在线翻译配置。",
     };
     format!("在线翻译失败（HTTP {status}）。{hint}")
@@ -215,7 +213,7 @@ fn run_worker(mut command: Command, text: &str, timeout: Duration) -> Result<Str
         let result = match receiver.recv_timeout(timeout) {
             Ok(result) => result,
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                Err("离线翻译超时，已结束本次任务。请缩小选区后重试。".into())
+                Err("离线翻译超时，请重新框选较小的文字区域。".into())
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => Err("离线翻译工作线程已退出。".into()),
         };
@@ -302,6 +300,7 @@ mod tests {
         let error = online("Hello", base, FLASH, " ").unwrap_err();
         assert!(error.contains("自己的智谱 API Key"));
         assert!(error.contains("获取智谱密钥"));
+        assert!(error.contains("保存后再次框选"));
     }
 
     #[test]

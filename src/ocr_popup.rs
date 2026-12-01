@@ -1,7 +1,8 @@
-//! A non-activating OCR result window, owned by the desktop UI thread.
+//! A non-activating OCR or translation result window, owned by the desktop UI thread.
 use std::cell::{Cell, RefCell};
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use windows_sys::core::w;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -14,12 +15,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const BODY: usize = 101;
 const HINT: usize = 102;
+const CLICK_AWAY: u32 = WM_APP + 0x342;
+static NEXT_MOUSE_TOKEN: AtomicUsize = AtomicUsize::new(1);
 
-pub struct OcrPopup {
+pub struct ResultPopup {
     state: Box<State>,
 }
 
 struct State {
+    mouse_token: usize,
     hwnd: Cell<HWND>,
     body: Cell<HWND>,
     hint: Cell<HWND>,
@@ -31,6 +35,83 @@ struct State {
     long: Cell<bool>,
     arranging: Cell<bool>,
     wheel: Cell<i32>,
+}
+
+#[derive(Clone, Copy)]
+struct MouseWatch {
+    hwnd: HWND,
+    hook: HHOOK,
+    token: usize,
+    pending: bool,
+}
+
+// WH_MOUSE_LL calls the installing UI thread before routing the original click.
+thread_local! {
+    static MOUSE_WATCH: Cell<Option<MouseWatch>> = const { Cell::new(None) };
+}
+
+fn start_mouse_watch(hwnd: HWND, token: usize) -> Result<(), String> {
+    unsafe {
+        let hook = SetWindowsHookExW(
+            WH_MOUSE_LL,
+            Some(mouse_click_hook),
+            GetModuleHandleW(null()),
+            0,
+        );
+        if hook.is_null() {
+            return Err("无法启用点击关闭结果窗。".into());
+        }
+        let active = MouseWatch {
+            hwnd,
+            hook,
+            token,
+            pending: false,
+        };
+        if let Some(previous) = MOUSE_WATCH.with(|slot| slot.replace(Some(active))) {
+            UnhookWindowsHookEx(previous.hook);
+            PostMessageW(previous.hwnd, CLICK_AWAY, previous.token, 0);
+        }
+    }
+    Ok(())
+}
+
+fn stop_mouse_watch(hwnd: HWND, token: usize) {
+    MOUSE_WATCH.with(|slot| {
+        if let Some(watch) = slot
+            .get()
+            .filter(|watch| watch.hwnd == hwnd && watch.token == token)
+        {
+            slot.set(None);
+            unsafe {
+                UnhookWindowsHookEx(watch.hook);
+            }
+        }
+    });
+}
+
+fn is_mouse_press(code: i32, msg: u32) -> bool {
+    code == HC_ACTION as i32
+        && matches!(
+            msg,
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
+        )
+}
+
+unsafe extern "system" fn mouse_click_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if is_mouse_press(code, wp as u32) {
+        MOUSE_WATCH.with(|slot| {
+            if let Some(mut watch) = slot.get().filter(|watch| !watch.pending) {
+                watch.pending = true;
+                slot.set(Some(watch));
+                if unsafe { PostMessageW(watch.hwnd, CLICK_AWAY, watch.token, 0) } == 0 {
+                    watch.pending = false;
+                    slot.set(Some(watch));
+                }
+            }
+        });
+    }
+    // No coordinates or event contents are needed. Always pass the event on.
+    unsafe { CallNextHookEx(null_mut(), code, wp, lp) }
 }
 
 fn px(dip: i32, dpi: u32) -> i32 {
@@ -83,9 +164,10 @@ fn dismiss_message(message: u32) -> bool {
     )
 }
 
-impl OcrPopup {
-    pub fn show(owner: HWND, anchor: RECT, text: &str) -> Result<Self, String> {
+impl ResultPopup {
+    pub fn show(owner: HWND, anchor: RECT, title: &str, text: &str) -> Result<Self, String> {
         let state = Box::new(State {
+            mouse_token: NEXT_MOUSE_TOKEN.fetch_add(1, Ordering::Relaxed),
             hwnd: Cell::new(null_mut()),
             body: Cell::new(null_mut()),
             hint: Cell::new(null_mut()),
@@ -110,12 +192,13 @@ impl OcrPopup {
                 ..zeroed()
             };
             if RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
-                return Err("无法创建文字识别结果窗。".into());
+                return Err("无法创建结果悬浮窗。".into());
             }
+            let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
             let hwnd = CreateWindowExW(
                 WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
                 class.lpszClassName,
-                w!("文字识别结果"),
+                title.as_ptr(),
                 WS_POPUP | WS_BORDER | WS_CLIPCHILDREN,
                 anchor.left,
                 anchor.top,
@@ -127,7 +210,7 @@ impl OcrPopup {
                 (&*popup.state as *const State).cast(),
             );
             if hwnd.is_null() {
-                return Err("无法打开文字识别结果窗。".into());
+                return Err("无法打开结果悬浮窗。".into());
             }
             let body = CreateWindowExW(
                 0,
@@ -149,7 +232,7 @@ impl OcrPopup {
             let hint = CreateWindowExW(
                 0,
                 w!("STATIC"),
-                w!("点击关闭"),
+                w!("点击任意位置关闭"),
                 WS_CHILD | WS_VISIBLE | 0x100, // SS_NOTIFY
                 0,
                 0,
@@ -161,19 +244,20 @@ impl OcrPopup {
                 null(),
             );
             if body.is_null() || hint.is_null() {
-                return Err("无法显示识别文字。".into());
+                return Err("无法显示结果文字。".into());
             }
             popup.state.body.set(body);
             popup.state.hint.set(hint);
             for child in [body, hint] {
                 if SetWindowSubclass(child, Some(child_proc), 1, hwnd as usize) == 0 {
-                    return Err("无法初始化识别结果控件。".into());
+                    return Err("无法初始化结果悬浮窗。".into());
                 }
             }
             if !popup.set_text(text) {
-                return Err("无法显示文字识别结果。".into());
+                return Err("无法显示结果文字。".into());
             }
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            start_mouse_watch(hwnd, popup.state.mouse_token)?;
             UpdateWindow(hwnd);
         }
         Ok(popup)
@@ -183,7 +267,7 @@ impl OcrPopup {
         !self.state.hwnd.get().is_null()
     }
 
-    /// A click may have already dismissed the window while OCR was running.
+    /// Background work may finish after the user dismissed the window.
     pub fn set_text(&self, text: &str) -> bool {
         if !self.is_open() {
             return false;
@@ -208,7 +292,7 @@ impl OcrPopup {
     }
 }
 
-impl Drop for OcrPopup {
+impl Drop for ResultPopup {
     fn drop(&mut self) {
         let hwnd = self.state.hwnd.get();
         if !hwnd.is_null() {
@@ -364,9 +448,9 @@ impl State {
             SetWindowTextW(
                 self.hint.get(),
                 if scroll {
-                    w!("滚动查看更多 · 点击关闭")
+                    w!("滚动查看更多 · 点击任意位置关闭")
                 } else {
-                    w!("点击关闭")
+                    w!("点击任意位置关闭")
                 },
             );
             SetWindowPos(
@@ -428,6 +512,10 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
         let state = &*state;
         match msg {
             WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
+            CLICK_AWAY if wp == state.mouse_token => {
+                DestroyWindow(hwnd);
+                0
+            }
             WM_CLOSE => {
                 DestroyWindow(hwnd);
                 0
@@ -459,6 +547,7 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                 GetSysColorBrush(COLOR_WINDOW) as LRESULT
             }
             WM_NCDESTROY => {
+                stop_mouse_watch(hwnd, state.mouse_token);
                 state.hwnd.set(null_mut());
                 state.body.set(null_mut());
                 state.hint.set(null_mut());
@@ -504,6 +593,29 @@ unsafe extern "system" fn child_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_button_presses_dismiss_across_applications() {
+        for msg in [
+            WM_LBUTTONDOWN,
+            WM_RBUTTONDOWN,
+            WM_MBUTTONDOWN,
+            WM_XBUTTONDOWN,
+        ] {
+            assert!(is_mouse_press(HC_ACTION as i32, msg));
+            assert!(!is_mouse_press(-1, msg));
+        }
+        for msg in [
+            WM_LBUTTONUP,
+            WM_RBUTTONUP,
+            WM_MBUTTONUP,
+            WM_XBUTTONUP,
+            WM_MOUSEMOVE,
+            WM_MOUSEWHEEL,
+            WM_MOUSEHWHEEL,
+        ] {
+            assert!(!is_mouse_press(HC_ACTION as i32, msg));
+        }
+    }
     #[test]
     fn popup_uses_work_area_above_a_lower_edge_on_the_left_monitor() {
         let work = RECT {
