@@ -176,10 +176,17 @@ fn drag_tolerance(hwnd: HWND, at: Pixel) -> Pixel {
             dy = dx;
         }
         Pixel(
-            GetSystemMetricsForDpi(SM_CXDRAG, dx).max(1),
-            GetSystemMetricsForDpi(SM_CYDRAG, dy).max(1),
+            scaled_drag_metric(GetSystemMetricsForDpi(SM_CXDRAG, 96), dx),
+            scaled_drag_metric(GetSystemMetricsForDpi(SM_CYDRAG, 96), dy),
         )
     }
+}
+
+fn scaled_drag_metric(baseline: i32, dpi: u32) -> i32 {
+    // Some Windows builds return the same drag metric at 96, 144 and 192 DPI.
+    // Scale the user's 96-DPI setting once into monitor physical pixels.
+    ((i64::from(baseline.max(1)) * i64::from(dpi.max(1)) + 48) / 96).clamp(1, i64::from(i32::MAX))
+        as i32
 }
 
 struct Tile {
@@ -778,6 +785,13 @@ pub fn copy_text(text: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drag_threshold_scales_the_users_setting_on_each_monitor() {
+        assert_eq!(scaled_drag_metric(4, 96), 4);
+        assert_eq!(scaled_drag_metric(4, 144), 6);
+        assert_eq!(scaled_drag_metric(8, 192), 16);
+    }
 
     #[test]
     fn first_click_tolerates_jitter_and_second_click_keeps_the_endpoint() {
