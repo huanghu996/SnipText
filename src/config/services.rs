@@ -6,12 +6,45 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use url::{Host, Url};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkingLevel {
+    #[default]
+    Off,
+    Low,
+    Medium,
+    High,
+    ServiceDefault,
+}
+
+impl ThinkingLevel {
+    pub const ALL: [Self; 5] = [
+        Self::Off,
+        Self::Low,
+        Self::Medium,
+        Self::High,
+        Self::ServiceDefault,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "关闭（默认）",
+            Self::Low => "低",
+            Self::Medium => "中",
+            Self::High => "高",
+            Self::ServiceDefault => "跟随服务",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OnlineService {
     pub id: String,
     pub name: String,
     pub base: String,
     pub model: String,
+    #[serde(default)]
+    pub thinking: ThinkingLevel,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trusted_http_base: Option<String>,
 }
@@ -28,6 +61,7 @@ impl OnlineService {
             name,
             base: base.into(),
             model: model.trim().into(),
+            thinking: ThinkingLevel::Off,
             trusted_http_base: None,
         }
     }
@@ -250,6 +284,7 @@ mod tests {
             name: format!("服务 {id}"),
             base: base.into(),
             model: "chat".into(),
+            thinking: Default::default(),
             trusted_http_base: None,
         }
     }
@@ -257,6 +292,7 @@ mod tests {
     #[test]
     fn legacy_migration_binds_the_existing_key_to_only_its_original_profile_and_url() {
         let cfg = decode(br#"{"base":"https://old.example/v1/","model":"original"}"#).unwrap();
+        assert_eq!(cfg.online_services[0].thinking, ThinkingLevel::Off);
         let legacy = &cfg.online_services[0];
         assert_eq!(legacy.name, "old.example");
         assert_eq!(legacy.model, "original");

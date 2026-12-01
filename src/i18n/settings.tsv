@@ -90,3 +90,12 @@ GitHub 更新仓库	GitHub 更新儲存庫	Update repository	更新先リポジ�
 请在安装目录中打开 THIRD-PARTY-NOTICES.txt 查看许可索引。	請在安裝目錄中開啟 THIRD-PARTY-NOTICES.txt 查看授權索引。	Open THIRD-PARTY-NOTICES.txt in the installation folder to see the license index.	インストール先の THIRD-PARTY-NOTICES.txt を開くと、ライセンス一覧を確認できます。
 无法打开浏览器，请检查默认浏览器设置。	無法開啟瀏覽器，請檢查預設瀏覽器設定。	Your browser could not open. Check the default browser setting.	ブラウザーを開けません。既定のブラウザー設定を確認してください。
 保存设置	儲存設定	Save settings	設定を保存
+本地译文等待时间（秒）	本機譯文等待時間（秒）	Local preview delay (seconds)	ローカル訳を表示するまでの秒数
+0（关闭）	0（關閉）	0 (Off)	0（オフ）
+在线翻译仍在等待时，先显示本地英译中结果。在线译文返回后会自动替换。	等候線上翻譯時，先顯示本機英譯中結果。收到線上譯文後會自動取代。	If the online translation is still pending, show a local English-to-Chinese preview. The online result replaces it when ready.	オンライン翻訳の応答が遅いときは、まずローカルの英語→中国語訳を表示し、オンラインの訳文が届くと自動で差し替えます。
+模型思考	模型思考	Reasoning	思考レベル
+关闭（默认）	關閉（預設）	Off (default)	オフ（初期設定）
+低	低	Low	低
+中	中	Medium	中
+高	高	High	高
+跟随服务	依服務設定	Service default	サービスの設定に従う

@@ -13,7 +13,7 @@ use windows_sys::Win32::{
 mod services;
 pub use services::{
     new_service_id, read_service_key, requires_http_consent, save_with_service_keys,
-    validate_services, OnlineService,
+    validate_services, OnlineService, ThinkingLevel,
 };
 
 pub const ACTIONS: [&str; 3] = ["截图", "OCR 并复制", "截图翻译"];
@@ -36,6 +36,8 @@ pub struct Config {
     pub screenshot_directory: Option<PathBuf>,
     pub language: String,
     pub offline: bool,
+    #[serde(deserialize_with = "read_preview_delay")]
+    pub local_preview_delay_secs: u32,
     pub online_services: Vec<OnlineService>,
     pub local_translation_position: Option<usize>,
     pub autostart: bool,
@@ -52,6 +54,7 @@ impl Default for Config {
             screenshot_directory: None,
             language: "zh-Hans".into(),
             offline: false,
+            local_preview_delay_secs: 3,
             online_services: Vec::new(),
             local_translation_position: None,
             autostart: true,
@@ -66,6 +69,10 @@ fn previous_ui_language() -> String {
     "zh-Hans".into()
 }
 
+fn read_preview_delay<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    u32::deserialize(d).map(|seconds| seconds.min(60))
+}
+
 impl Config {
     pub fn local_position(&self) -> usize {
         let count = self.online_services.len();
@@ -75,6 +82,22 @@ impl Config {
 
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
+}
+
+pub(crate) fn multiline_wide(text: &str) -> Vec<u16> {
+    let mut result = Vec::with_capacity(text.len().saturating_add(1));
+    let mut after_cr = false;
+    for unit in text.encode_utf16() {
+        match unit {
+            10 if after_cr => (),
+            13 | 10 => result.extend_from_slice(&[13, 10]),
+            0 => result.push(0xfffd),
+            _ => result.push(unit),
+        }
+        after_cr = unit == 13;
+    }
+    result.push(0);
+    result
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -295,6 +318,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn multiline_wide_preserves_mixed_scripts_and_normalizes_only_linebreaks_and_nul() {
+        let input = "\n简中\r繁中\r\n日本語😀\0\r\r\n\n";
+        let expected: Vec<u16> = "\r\n简中\r\n繁中\r\n日本語😀�\r\n\r\n\r\n"
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        assert_eq!(multiline_wide(input), expected);
+        assert_eq!(multiline_wide(""), vec![0]);
+    }
+
+    #[test]
     fn only_a_new_profile_initializes_windows_startup() {
         let dir = std::env::temp_dir().join(new_service_id());
         let path = dir.join("settings.json");
@@ -315,9 +349,16 @@ mod tests {
         let mut cfg = Config::default();
         assert_eq!(cfg.language, "zh-Hans");
         assert_eq!(cfg.ui_language, "system");
+        assert_eq!(cfg.local_preview_delay_secs, 3);
         let saved: Config = serde_json::from_str(r#"{"language":"en"}"#).unwrap();
         assert_eq!(saved.language, "en");
         assert_eq!(saved.ui_language, "zh-Hans");
+        assert_eq!(saved.local_preview_delay_secs, 3);
+        for (input, expected) in [(0, 0), (7, 7), (60, 60), (86400, 60)] {
+            let cfg =
+                decode(format!(r#"{{"local_preview_delay_secs":{input}}}"#).as_bytes()).unwrap();
+            assert_eq!(cfg.local_preview_delay_secs, expected);
+        }
         cfg.ui_language = "ja".into();
         let restored = decode(&serde_json::to_vec(&cfg).unwrap()).unwrap();
         assert_eq!(restored.ui_language, "ja");

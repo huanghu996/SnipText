@@ -45,7 +45,7 @@ pub const MENU_REPAIR_OCR: usize = 103;
 pub const MENU_ACTION: usize = 110;
 pub const MENU_LANG: usize = 120;
 pub const CLASS: &str = "SnipText.NativeWindow.1";
-const SETTINGS_FOOTER_TOP: i32 = 500;
+const SETTINGS_FOOTER_TOP: i32 = 584;
 
 pub fn error(message: &str) {
     unsafe {
@@ -479,6 +479,7 @@ pub struct Settings {
     language: HWND,
     ui_language: HWND,
     mode: HWND,
+    preview_delay: HWND,
     services: ServiceEditor,
     ocr_status: HWND,
     ocr_report: HWND,
@@ -539,6 +540,7 @@ impl Settings {
         set_sel(self.language, language);
         set_sel(self.ui_language, preference_index(&cfg.ui_language));
         set_sel(self.mode, cfg.offline as usize);
+        set_sel(self.preview_delay, cfg.local_preview_delay_secs as usize);
         set_checked(self.startup, cfg.autostart);
         set_checked(self.auto, cfg.auto_update);
         set_text(self.repo, &cfg.update_repo);
@@ -828,6 +830,19 @@ impl Settings {
             [427, 100, 241, 110],
         );
         let services = ServiceEditor::new(&form, &cfg.online_services, cfg.local_position());
+        form.label("本地译文等待时间（秒）", [208, 464, 300, 25]);
+        let mut delays = vec![tr("0（关闭）").to_owned()];
+        delays.extend((1..=60).map(|seconds| seconds.to_string()));
+        let preview_delay = form.combo(
+            570,
+            &delays.iter().map(String::as_str).collect::<Vec<_>>(),
+            cfg.local_preview_delay_secs as usize,
+            [520, 459, 148, 220],
+        );
+        form.label(
+            "在线翻译仍在等待时，先显示本地英译中结果。在线译文返回后会自动替换。",
+            [208, 498, 460, 45],
+        );
         form.building_page.set(Some(SettingsPage::Startup));
         let startup = form.checkbox(
             "登录 Windows 时启动",
@@ -960,6 +975,7 @@ impl Settings {
             language,
             ui_language,
             mode,
+            preview_delay,
             services,
             ocr_status,
             ocr_report,
@@ -995,6 +1011,7 @@ impl Settings {
                     .0
                     .into(),
                 offline: sel(self.mode) == 1,
+                local_preview_delay_secs: sel(self.preview_delay) as u32,
                 online_services,
                 local_translation_position: self.services.local_position(),
                 autostart: checked(self.startup),

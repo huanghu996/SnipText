@@ -1,5 +1,5 @@
-use super::{enable, get_text, set_message, set_text, wide, Form, Surface, TextRole};
-use crate::config::{self, OnlineService};
+use super::{enable, get_text, sel, set_message, set_sel, set_text, wide, Form, Surface, TextRole};
+use crate::config::{self, OnlineService, ThinkingLevel};
 use crate::i18n::tr;
 use std::{
     collections::HashMap,
@@ -26,6 +26,7 @@ const KEY: usize = 217;
 pub(super) const HTTP_CONSENT: usize = 252;
 const ONLINE_HELP: usize = 253;
 const TEST_STATUS: usize = 254;
+pub(super) const THINKING: usize = 571;
 
 struct Draft {
     service: OnlineService,
@@ -72,7 +73,8 @@ pub(super) struct ServiceEditor {
     base: HWND,
     model: HWND,
     key: HWND,
-    online_labels: [HWND; 4],
+    thinking: HWND,
+    online_labels: [HWND; 5],
     online_help: HWND,
     http_consent: HWND,
     test: HWND,
@@ -124,22 +126,28 @@ impl ServiceEditor {
                 form.edit("", id, [451, y, 217, 28], flags | ES_AUTOHSCROLL as u32),
             )
         };
-        let (name_label, name) = field("名称", NAME, 190, 0);
-        let (base_label, base) = field("API 地址", BASE, 228, 0);
-        let (model_label, model) = field("模型", MODEL, 266, 0);
-        let (key_label, key) = field("API 密钥", KEY, 304, ES_PASSWORD as u32);
+        let (name_label, name) = field("名称", NAME, 184, 0);
+        let (base_label, base) = field("API 地址", BASE, 216, 0);
+        let (model_label, model) = field("模型", MODEL, 248, 0);
+        let (key_label, key) = field("API 密钥", KEY, 280, ES_PASSWORD as u32);
+        let thinking_label = form.label("模型思考", [369, 317, 81, 23]);
+        let levels = ThinkingLevel::ALL
+            .iter()
+            .map(|level| tr(level.label()))
+            .collect::<Vec<_>>();
+        let thinking = form.combo(THINKING, &levels, 0, [451, 312, 217, 150]);
         let online_help = form.control(
             "STATIC",
             "支持 Chat Completions 接口。服务无需密钥时可留空。",
             ONLINE_HELP,
             windows_sys::Win32::System::SystemServices::SS_NOPREFIX as u32,
-            [369, 342, 299, 46],
+            [369, 347, 299, 44],
             0,
         );
         let http_consent = form.checkbox(
             "允许向此地址明文发送文字和密钥",
             HTTP_CONSENT,
-            [369, 340, 299, 36],
+            [369, 347, 299, 40],
             false,
         );
         let test = form.button("测试 API", TEST_SERVICE, [208, 398, 112, 32]);
@@ -164,7 +172,14 @@ impl ServiceEditor {
             base,
             model,
             key,
-            online_labels: [name_label, base_label, model_label, key_label],
+            thinking,
+            online_labels: [
+                name_label,
+                base_label,
+                model_label,
+                key_label,
+                thinking_label,
+            ],
             online_help,
             http_consent,
             test,
@@ -211,6 +226,7 @@ impl ServiceEditor {
             self.base,
             self.model,
             self.key,
+            self.thinking,
             self.remove,
             self.test,
         ] {
@@ -231,6 +247,7 @@ impl ServiceEditor {
                 self.base,
                 self.model,
                 self.key,
+                self.thinking,
                 self.test,
                 self.test_status,
             ]) {
@@ -281,6 +298,10 @@ impl ServiceEditor {
                 ))
             .then(|| draft.service.base.clone());
             draft.service.model = get_text(self.model).trim().into();
+            draft.service.thinking = ThinkingLevel::ALL
+                .get(sel(self.thinking))
+                .copied()
+                .unwrap_or_default();
             draft.key = Some(get_text(self.key).trim().into());
             draft.key_edited = surface.key_edited.get();
         }
@@ -304,6 +325,13 @@ impl ServiceEditor {
             set_text(self.name, &draft.service.name);
             set_text(self.base, &draft.service.base);
             set_text(self.model, &draft.service.model);
+            set_sel(
+                self.thinking,
+                ThinkingLevel::ALL
+                    .iter()
+                    .position(|&level| level == draft.service.thinking)
+                    .unwrap_or(0),
+            );
             set_text(self.key, draft.key.as_deref().unwrap_or_default());
             surface.key_edited.set(draft.key_edited);
             surface
@@ -351,6 +379,7 @@ impl ServiceEditor {
                     name: tr("新服务").into(),
                     base: String::new(),
                     model: String::new(),
+                    thinking: Default::default(),
                     trusted_http_base: None,
                 };
                 let slot = if matches!(self.entries.last(), Some(Entry::Local)) {
@@ -533,7 +562,7 @@ pub(super) unsafe fn edit_changed(window: HWND, field: usize, surface: &Surface)
     if surface.loading_service.get() {
         return;
     }
-    if matches!(field, NAME | BASE | MODEL | KEY) {
+    if matches!(field, NAME | BASE | MODEL | KEY | THINKING) {
         invalidate_test(window, surface);
     }
     match field {
@@ -589,6 +618,7 @@ mod tests {
             name: id.into(),
             base: format!("https://{id}.example.test"),
             model: "fixture".into(),
+            thinking: Default::default(),
             trusted_http_base: None,
         });
         let keys = HashMap::from([
@@ -672,6 +702,56 @@ mod tests {
     }
 
     #[test]
+    fn thinking_is_per_service_and_changing_it_invalidates_the_running_test() {
+        let form = test_form();
+        unsafe {
+            let mut editor = ServiceEditor::new(&form, &[], 0);
+            editor.command(ADD_SERVICE, &form.surface).unwrap();
+            assert_eq!(sel(editor.thinking), 0);
+            set_text(editor.base, "https://one.example.test/v1");
+            set_text(editor.model, "one-model");
+            set_sel(editor.thinking, 1);
+            let (started, s, _) = editor.begin_test(&form.surface).unwrap();
+            assert_eq!(s.thinking, ThinkingLevel::Low);
+            set_sel(editor.thinking, 3);
+            SendMessageW(
+                form.hwnd,
+                WM_COMMAND,
+                THINKING | ((CBN_SELCHANGE as usize) << 16),
+                editor.thinking as isize,
+            );
+            assert!(started.load(Ordering::Acquire));
+            editor.finish_test(&form.surface, &started, Ok(()));
+            assert_eq!(get_text(editor.test_status), "");
+            editor.command(ADD_SERVICE, &form.surface).unwrap();
+            assert_eq!(sel(editor.thinking), 0);
+            set_text(editor.base, "https://two.example.test/v1");
+            set_text(editor.model, "two-model");
+            set_sel(editor.thinking, 4);
+            editor.command(MOVE_SERVICE_UP, &form.surface).unwrap();
+            let services = editor.values(&form.surface).0;
+            assert_eq!(
+                services.iter().map(|s| s.thinking).collect::<Vec<_>>(),
+                [ThinkingLevel::ServiceDefault, ThinkingLevel::High]
+            );
+            let keys = services
+                .iter()
+                .map(|s| (s.id.clone(), String::new()))
+                .collect();
+            editor.stage_import(&services, 2, &keys, &form.surface);
+            editor.read_selection(&form.surface).unwrap();
+            assert_eq!(sel(editor.thinking), 4);
+            editor.command(REMOVE_SERVICE, &form.surface).unwrap();
+            assert_eq!(sel(editor.thinking), 3);
+            editor.command(REMOVE_SERVICE, &form.surface).unwrap();
+            assert_eq!(
+                GetWindowLongW(editor.thinking, GWL_STYLE) as u32 & WS_VISIBLE,
+                0
+            );
+        }
+    }
+
+    #[test]
     fn http_consent_is_visible_only_when_needed_and_stays_bound_to_one_service_and_address() {
         let first = "http://provider.example.test/first";
         let other = "http://provider.example.test/other";
@@ -680,6 +760,7 @@ mod tests {
             name: id.into(),
             base: first.into(),
             model: "sample".into(),
+            thinking: Default::default(),
             trusted_http_base: None,
         });
         profiles[0].trusted_http_base = Some(format!("{first}/"));
@@ -742,6 +823,7 @@ mod tests {
             name: id.into(),
             base: format!("https://{id}.example.test"),
             model: "test".into(),
+            thinking: Default::default(),
             trusted_http_base: None,
         });
         let keys = HashMap::from([
@@ -766,6 +848,7 @@ mod tests {
                 name: name.into(),
                 base: format!("https://{name}.example.test/v1"),
                 model: "test".into(),
+                thinking: Default::default(),
                 trusted_http_base: None,
             });
             let mut editor = ServiceEditor::new(&form, &services, services.len());

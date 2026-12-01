@@ -215,11 +215,13 @@ mod tests {
             name: "工作用途".into(),
             base: "https://custom.example/v1".into(),
             model: "user-model".into(),
+            thinking: config::ThinkingLevel::Low,
             trusted_http_base: None,
         };
         Config {
             keys: ["Ctrl+1".into(), "Ctrl+2".into(), "Ctrl+3".into()],
             local_translation_position: Some(1),
+            local_preview_delay_secs: 8,
             online_services: vec![
                 service.clone(),
                 OnlineService {

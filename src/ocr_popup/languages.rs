@@ -180,6 +180,55 @@ impl LanguageControls {
         self.change(state, next);
     }
 
+    unsafe fn menu_anchor(&self, kind: Menu) -> Option<(HWND, RECT, RECT)> {
+        let buttons = self.buttons.get();
+        let preferred = match kind {
+            Menu::Source => buttons[0],
+            Menu::Target => buttons[2],
+            Menu::More => buttons[3],
+        };
+        // A long translation can turn the compact button into a full toolbar
+        // while its menu is open. Follow the visible replacement control.
+        let anchor = [preferred, buttons[3], buttons[0]]
+            .into_iter()
+            .find(|&h| GetWindowLongPtrW(h, GWL_STYLE) as u32 & WS_VISIBLE != 0)?;
+        let mut a = zeroed();
+        if GetWindowRect(anchor, &mut a) == 0 {
+            return None;
+        }
+        let mut info: MONITORINFO = zeroed();
+        info.cbSize = size_of::<MONITORINFO>() as u32;
+        (GetMonitorInfoW(MonitorFromRect(&a, MONITOR_DEFAULTTONEAREST), &mut info) != 0)
+            .then_some((anchor, a, info.rcWork))
+    }
+
+    pub unsafe fn follow_menu_anchor(&self) {
+        let menu = self.menu.get();
+        if menu.is_null() {
+            return;
+        }
+        let Some((_, anchor, work)) = self.menu_anchor(self.kind.get()) else {
+            return;
+        };
+        let mut menu_rect = zeroed();
+        if GetWindowRect(menu, &mut menu_rect) == 0 {
+            return;
+        }
+        let (w, h) = size(menu_rect);
+        let (x, y) = menu_position(anchor, work, w, h);
+        if (x, y) != (menu_rect.left, menu_rect.top) {
+            SetWindowPos(
+                menu,
+                null_mut(),
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+            );
+        }
+    }
+
     unsafe fn open_menu(&self, state: &State, kind: Menu) {
         let already_open = !self.menu.get().is_null() && self.kind.get() == kind;
         self.close_menu();
@@ -189,21 +238,9 @@ impl LanguageControls {
         let Some(pair) = self.pair.get() else {
             return;
         };
-        let buttons = self.buttons.get();
-        let preferred = match kind {
-            Menu::Source => buttons[0],
-            Menu::Target => buttons[2],
-            Menu::More => buttons[3],
-        };
-        let anchor = if IsWindowVisible(preferred) != 0 {
-            preferred
-        } else {
-            buttons[3]
-        };
-        let mut a = zeroed();
-        if GetWindowRect(anchor, &mut a) == 0 {
+        let Some((anchor, a, work)) = self.menu_anchor(kind) else {
             return;
-        }
+        };
         let instance = GetModuleHandleW(null());
         let class = WNDCLASSW {
             hInstance: instance,
@@ -257,12 +294,6 @@ impl LanguageControls {
         };
         let menu_title = crate::config::wide(title);
         let dpi = state.dpi.get().max(48);
-        let mut info: MONITORINFO = zeroed();
-        info.cbSize = size_of::<MONITORINFO>() as u32;
-        if GetMonitorInfoW(MonitorFromRect(&a, MONITOR_DEFAULTTONEAREST), &mut info) == 0 {
-            return;
-        }
-        let work = info.rcWork;
         let (work_w, work_h) = size(work);
         let row = px(28, dpi).max(1);
         let count = items.len() as i32;
@@ -277,13 +308,7 @@ impl LanguageControls {
             .min(work_w)
             .max(1);
         let h = (rows * row + 2).min(work_h).max(1);
-        let x = a.left.clamp(work.left, (work.right - w).max(work.left));
-        let y = if a.bottom + h <= work.bottom {
-            a.bottom
-        } else {
-            a.top - h
-        }
-        .clamp(work.top, (work.bottom - h).max(work.top));
+        let (x, y) = menu_position(a, work, w, h);
         let hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
             class.lpszClassName,
@@ -334,6 +359,18 @@ fn set_label(window: HWND, text: &str) {
     unsafe {
         SetWindowTextW(window, crate::config::wide(text).as_ptr());
     }
+}
+
+fn menu_position(anchor: RECT, work: RECT, w: i32, h: i32) -> (i32, i32) {
+    let x = anchor
+        .left
+        .clamp(work.left, (work.right - w).max(work.left));
+    let y = if anchor.bottom + h <= work.bottom {
+        anchor.bottom
+    } else {
+        anchor.top - h
+    };
+    (x, y.clamp(work.top, (work.bottom - h).max(work.top)))
 }
 
 fn geometry(client: RECT, dpi: u32, measured_label_width: i32) -> ([Option<RECT>; 4], RECT) {
@@ -490,6 +527,30 @@ unsafe extern "system" fn menu_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_moves_with_the_trigger_as_new_content_grows_up_from_the_screen_edge() {
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 3840,
+            bottom: 2088,
+        };
+        let lower = RECT {
+            left: 100,
+            top: 1939,
+            right: 160,
+            bottom: 1997,
+        };
+        let upper = RECT {
+            left: 30,
+            top: 1141,
+            right: 160,
+            bottom: 1177,
+        };
+        assert_eq!(menu_position(lower, work, 210, 128), (100, 1811));
+        assert_eq!(menu_position(upper, work, 210, 128), (30, 1177));
+    }
 
     #[test]
     fn controls_fit_a_short_strip_narrow_column_and_wide_selection_at_each_dpi() {

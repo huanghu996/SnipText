@@ -35,6 +35,8 @@
 文字识别已就绪。现在可以框选图片里的文字了。	文字辨識已就緒。現在可以框選圖片中的文字。	OCR is ready. Select an area to recognize text.	OCR の準備ができました。文字を含む範囲を選んでください。
 截图已保存。	截圖已儲存。	Screenshot saved.	スクリーンショットを保存しました。
 识别文字已复制。	辨識出的文字已複製。	Recognized text copied.	認識した文字をコピーしました。
+已保留刚复制的内容。识别结果如下。	已保留剛複製的內容。辨識結果如下。	Your newer clipboard content was kept. The recognized text is shown below.	直前にコピーした内容を保持しました。以下が認識結果です。
+截图正在保存，保存完成后将退出。	截圖正在儲存，儲存完成後將結束。	Saving your screenshot. SnipText will quit when it is ready.	スクリーンショットを保存しています。保存後に終了します。
 剪贴板正忙，文字未复制。	剪貼簿忙碌中，文字尚未複製。	The clipboard is busy. Text could not be copied.	クリップボードが使用中のため、文字をコピーできませんでした。
 更新设置已保存。	更新設定已儲存。	Update settings saved.	更新設定を保存しました。
 换了更新仓库，请先保存设置，再检查更新。	更新儲存庫已變更，請先儲存設定，再檢查更新。	Save the new repository before checking for updates.	更新元の変更を保存してから、更新を確認してください。

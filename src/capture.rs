@@ -269,8 +269,25 @@ fn crop_tiles(tiles: &mut [Tile], area: Area) -> Result<Crop, String> {
     let last = tiles
         .iter()
         .rposition(|tile| tile.area.intersection(area).is_some());
-    let mut rgba = match last.filter(|&index| tiles[index].area == area) {
-        Some(index) => std::mem::take(&mut tiles[index].pixels),
+    let mut rgba = match last.filter(|&index| tiles[index].area.intersection(area) == Some(area)) {
+        Some(index) => {
+            let tile = &mut tiles[index];
+            let mut data = std::mem::take(&mut tile.pixels);
+            if tile.area != area {
+                let stride = tile.area.width() as usize * 4;
+                let row_bytes = width as usize * 4;
+                let first =
+                    (area.1 - tile.area.1) as usize * stride + (area.0 - tile.area.0) as usize * 4;
+                // Move toward the beginning, so each unread row stays intact.
+                for row in 0..height as usize {
+                    let src = first + row * stride;
+                    data.copy_within(src..src + row_bytes, row * row_bytes);
+                }
+                data.truncate(len);
+                data.shrink_to_fit();
+            }
+            data
+        }
         None => copy_region(tiles, area, len)?,
     };
     for pixel in rgba.chunks_exact_mut(4) {
@@ -320,29 +337,62 @@ struct Overlay {
 }
 
 impl Overlay {
+    fn finish(&mut self) {
+        if !self.done {
+            self.done = true;
+            // GetMessage can dispatch a synchronous cancellation and go straight
+            // back to sleep. Wake the queue even if no physical input follows.
+            unsafe {
+                PostMessageW(null_mut(), WM_NULL, 0, 0);
+            }
+        }
+    }
+
     fn point(&self, hwnd: HWND, param: LPARAM) -> Pixel {
-        let mut x = param as i16 as i32;
-        let mut y = (param >> 16) as i16 as i32;
-        // Mouse messages pack coordinates in 16 bits. Very wide display
-        // arrangements can exceed this even if each monitor is small.
-        if self.desktop.width() > i16::MAX as i32 || self.desktop.height() > i16::MAX as i32 {
+        let (w, h) = (self.desktop.width(), self.desktop.height());
+        let mut reference = POINT { x: w / 2, y: h / 2 };
+        // Use live cursor position only to distinguish identical low words
+        // on desktops wider than one entire 16-bit period.
+        if w > 65536 || h > 65536 {
             let mut pt = POINT { x: 0, y: 0 };
             unsafe {
                 if GetCursorPos(&mut pt) != 0 && ScreenToClient(hwnd, &mut pt) != 0 {
-                    x = pt.x;
-                    y = pt.y;
+                    if w > 65536 {
+                        reference.x = pt.x;
+                    }
+                    if h > 65536 {
+                        reference.y = pt.y;
+                    }
                 }
             }
         }
         Pixel(
-            x.clamp(0, self.desktop.width() - 1),
-            y.clamp(0, self.desktop.height() - 1),
+            message_axis(param as u16, w, reference.x),
+            message_axis((param >> 16) as u16, h, reference.y),
         )
     }
 
     fn outline(&self) -> Option<Area> {
         self.gesture.preview(self.current).or(self.chosen)
     }
+}
+
+fn message_axis(low: u16, extent: i32, reference: i32) -> i32 {
+    let low = i32::from(low);
+    if low >= extent {
+        // Outside either the left/top edge (negative signed value) or the far edge.
+        return if 65536 - low < low - (extent - 1) {
+            0
+        } else {
+            extent - 1
+        };
+    }
+    if extent <= 65536 {
+        return low;
+    }
+    let max_period = (extent - 1 - low) / 65536;
+    let nearest = (i64::from(reference) - i64::from(low) + 32768).div_euclid(65536);
+    low + nearest.clamp(0, i64::from(max_period)) as i32 * 65536
 }
 
 fn win_error(operation: &str) -> String {
@@ -439,7 +489,7 @@ unsafe fn refresh_selection(hwnd: HWND, state: *mut Overlay, old: Option<Area>) 
         if let Some(shade) = &(*state).shade {
             if let Err(e) = shade.reveal(now) {
                 (*state).error = Some(e);
-                (*state).done = true;
+                (*state).finish();
             }
         }
     }
@@ -500,7 +550,7 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                 match ((*state).options, (*state).chosen) {
                     (None, Some(_)) => {
                         (*state).action = Some(CaptureAction::Copy);
-                        (*state).done = true;
+                        (*state).finish();
                     }
                     (Some(options), Some(_)) if !(*state).done => {
                         let anchor = Pixel(
@@ -511,7 +561,7 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                             Ok(panel) => (*state).toolbar = Some(panel),
                             Err(error) => {
                                 (*state).error = Some(error);
-                                (*state).done = true;
+                                (*state).finish();
                             }
                         }
                     }
@@ -530,11 +580,11 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                     _ => return 0,
                 };
                 (*state).action = action;
-                (*state).done = true;
+                (*state).finish();
                 0
             }
             WM_KEYDOWN | WM_SYSKEYDOWN if wp == VK_ESCAPE as usize => {
-                (*state).done = true;
+                (*state).finish();
                 0
             }
             WM_KEYDOWN if (*state).toolbar.is_some() => {
@@ -548,27 +598,27 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                     _ => return DefWindowProcW(hwnd, msg, wp, lp),
                 };
                 (*state).action = Some(action);
-                (*state).done = true;
+                (*state).finish();
                 0
             }
             WM_CAPTURECHANGED if (*state).gesture.button_held() => {
-                (*state).done = true;
+                (*state).finish();
                 0
             }
             WM_KILLFOCUS if (*state).gesture != Gesture::Idle => {
-                (*state).done = true;
+                (*state).finish();
                 0
             }
             WM_CANCELMODE | WM_DISPLAYCHANGE | WM_RBUTTONUP | WM_CLOSE => {
-                (*state).done = true;
+                (*state).finish();
                 0
             }
             WM_ACTIVATEAPP if wp == 0 => {
-                (*state).done = true;
+                (*state).finish();
                 0
             }
             WM_NCDESTROY => {
-                (*state).done = true;
+                (*state).finish();
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
@@ -719,7 +769,22 @@ impl Drop for GlobalBlock {
     }
 }
 
-fn set_clipboard(format: u32, len: usize, fill: impl FnOnce(&mut [u8])) -> Result<(), String> {
+pub fn clipboard_sequence() -> u32 {
+    unsafe { GetClipboardSequenceNumber() }
+}
+
+#[derive(PartialEq, Eq)]
+pub enum ClipboardWrite {
+    Copied,
+    Changed,
+}
+
+fn set_clipboard(
+    format: u32,
+    len: usize,
+    expected: Option<u32>,
+    fill: impl FnOnce(&mut [u8]),
+) -> Result<ClipboardWrite, String> {
     unsafe {
         let handle = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, len);
         if handle.is_null() {
@@ -761,12 +826,15 @@ fn set_clipboard(format: u32, len: usize, fill: impl FnOnce(&mut [u8])) -> Resul
             }
             std::thread::sleep(Duration::from_millis(12));
         }
-        let result = if EmptyClipboard() == 0 || SetClipboardData(format, handle).is_null() {
+        // Compare while the clipboard is open so a later user copy always wins.
+        let result = if expected.is_some_and(|old| clipboard_sequence() != old) {
+            Ok(ClipboardWrite::Changed)
+        } else if EmptyClipboard() == 0 || SetClipboardData(format, handle).is_null() {
             Err(win_error("写入剪贴板失败"))
         } else {
             // Windows owns and frees the global allocation after SetClipboardData.
             std::mem::forget(block);
-            Ok(())
+            Ok(ClipboardWrite::Copied)
         };
         CloseClipboard();
         result
@@ -800,24 +868,131 @@ pub fn copy_image(crop: &Crop) -> Result<(), String> {
         return Err("截图像素长度与尺寸不一致".into());
     }
     let len = pixels.checked_add(40).ok_or("截图过大")?;
-    set_clipboard(CF_DIB as u32, len, |data| fill_dib(crop, data))
+    set_clipboard(CF_DIB as u32, len, None, |data| fill_dib(crop, data)).map(|_| ())
 }
 
-pub fn copy_text(text: &str) -> Result<(), String> {
-    let normalized = text
-        .replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .replace('\n', "\r\n")
-        .replace('\0', "�");
-    let units: Vec<u16> = normalized.encode_utf16().chain(Some(0)).collect();
-    set_clipboard(CF_UNICODETEXT as u32, units.len() * 2, |data| unsafe {
-        copy_nonoverlapping(units.as_ptr().cast::<u8>(), data.as_mut_ptr(), data.len());
-    })
+pub fn copy_text(text: &str, expected: u32) -> Result<ClipboardWrite, String> {
+    let units = crate::config::multiline_wide(text);
+    set_clipboard(
+        CF_UNICODETEXT as u32,
+        units.len() * 2,
+        Some(expected),
+        |data| unsafe {
+            copy_nonoverlapping(units.as_ptr().cast::<u8>(), data.as_mut_ptr(), data.len());
+        },
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wide_desktops_preserve_each_queued_click_instead_of_sampling_the_cursor() {
+        assert_eq!(message_axis(33_210, 40_000, 19_700), 33_210);
+        assert_eq!(message_axis(37, 4_320, 3_000), 37);
+        assert_eq!(message_axis(0, 65_536, 32_768), 0);
+        assert_eq!(message_axis(61, 72_000, 69_000), 65_597);
+        assert_eq!(message_axis(50_000, 72_000, 0), 50_000);
+        assert_eq!(message_axis(0xfffe, 1_920, 960), 0);
+        assert_eq!(message_axis(1_922, 1_920, 960), 1_919);
+    }
+
+    #[test]
+    fn a_subrectangle_inside_the_topmost_tile_uses_its_buffer_and_preserves_stride() {
+        let source = Area(-3, -2, 4, 4);
+        let inside = Area(-1, -1, 3, 3);
+        let raw: Vec<u8> = (0..source.width() * source.height())
+            .flat_map(|n| [n as u8, 66, 99, 0])
+            .collect();
+        let mut tiles = [
+            Tile {
+                area: inside,
+                pixels: vec![255; 64],
+            },
+            Tile {
+                area: source,
+                pixels: raw,
+            },
+        ];
+        let actual = crop_tiles(&mut tiles, inside).unwrap();
+        assert!(tiles[1].pixels.is_empty());
+        let expected: Vec<_> = (1..5)
+            .flat_map(|y| (2..6).flat_map(move |x| [99, 66, (y * 7 + x) as u8, 255]))
+            .collect();
+        assert_eq!(actual.rgba, expected);
+        assert_eq!((actual.width, actual.height), (4, 4));
+        assert_eq!(actual.rgba.capacity(), actual.rgba.len());
+    }
+
+    #[test]
+    fn synchronous_cancel_wakes_a_blocked_selection_without_another_input_event() {
+        use std::sync::mpsc::channel;
+        let (ready, hwnd) = channel();
+        let (closed, result) = channel();
+        let receiver = std::thread::spawn(move || unsafe {
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(overlay_proc),
+                hInstance: GetModuleHandleW(null()),
+                lpszClassName: w!("SnipText.TestCaptureWake"),
+                ..zeroed()
+            };
+            assert_ne!(RegisterClassW(&class), 0);
+            let mut state = Overlay {
+                tiles: Vec::new(),
+                desktop: Area(0, 0, 1, 1),
+                gesture: Gesture::Idle,
+                current: Pixel(0, 0),
+                chosen: None,
+                options: None,
+                shade: None,
+                toolbar: None,
+                action: None,
+                error: None,
+                done: false,
+            };
+            let window = CreateWindowExW(
+                0,
+                class.lpszClassName,
+                null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                null_mut(),
+                class.hInstance,
+                (&mut state as *mut Overlay).cast(),
+            );
+            assert!(!window.is_null());
+            ready.send(window as usize).unwrap();
+            while !state.done {
+                let mut msg: MSG = zeroed();
+                assert!(GetMessageW(&mut msg, null_mut(), 0, 0) > 0);
+                DispatchMessageW(&msg);
+            }
+            closed.send(()).unwrap();
+            DestroyWindow(window);
+            UnregisterClassW(class.lpszClassName, class.hInstance);
+        });
+        let window = hwnd.recv_timeout(Duration::from_secs(5)).unwrap() as HWND;
+        unsafe {
+            SendMessageW(window, WM_CANCELMODE, 0, 0);
+        }
+        let woke = result.recv_timeout(Duration::from_secs(1)).is_ok();
+        // Allow a failing implementation to exit cleanly, without user input.
+        if !woke {
+            unsafe {
+                PostMessageW(window, WM_NULL, 0, 0);
+            }
+        }
+        receiver.join().unwrap();
+        assert!(
+            woke,
+            "sending WM_CANCELMODE should exit the modal message loop"
+        );
+    }
 
     #[test]
     fn drag_threshold_scales_the_users_setting_on_each_monitor() {

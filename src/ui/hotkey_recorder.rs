@@ -81,11 +81,24 @@ impl Keys {
         let was_down = std::mem::replace(&mut self.down[i], press);
         if !press {
             let consumed = std::mem::replace(&mut self.captured[i], false);
-            let finished = self.choice.is_some() && !self.captured.iter().any(|&held| held);
+            let finished =
+                consumed && self.choice.is_some() && !self.captured.iter().any(|&held| held);
             return (consumed, finished.then_some(CHECK));
         }
-        if was_down || self.choice.is_some() {
+        if was_down {
             return (self.captured[i], None);
+        }
+        if self.choice.is_some() {
+            if !self.captured.iter().any(|&held| held) {
+                return (false, None);
+            }
+            // Keep overlapping keys (especially Esc and Enter) away from
+            // the settings dialog until the recorded gesture is released.
+            self.captured[i] = true;
+            if vk == VK_ESCAPE as u32 {
+                self.choice = Some(Choice::Cancel);
+            }
+            return (true, None);
         }
         self.captured[i] = true;
         if matches!(
@@ -372,6 +385,20 @@ mod tests {
         assert_eq!(keys.event(VK_ESCAPE as _, true), (true, None));
         assert_eq!(keys.event(VK_ESCAPE as _, false), (true, Some(CHECK)));
         assert_eq!(keys.choice, Some(Choice::Cancel));
+    }
+
+    #[test]
+    fn escape_can_cancel_until_the_recorded_keys_are_released() {
+        let mut keys = Keys::new();
+        keys.event(VK_LCONTROL as _, true);
+        keys.event(0x42, true);
+        keys.event(0x42, false);
+        assert_eq!(keys.event(VK_ESCAPE as _, true), (true, None));
+        assert_eq!(keys.event(VK_ESCAPE as _, false), (true, None));
+        assert_eq!(keys.event(VK_LCONTROL as _, false), (true, Some(CHECK)));
+        assert_eq!(keys.choice, Some(Choice::Cancel));
+        // A separate subsequent press belongs to the normal UI.
+        assert_eq!(keys.event(VK_RETURN as _, true), (false, None));
     }
 
     #[test]

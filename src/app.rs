@@ -40,9 +40,10 @@ enum Event {
     OcrHealth(bool, Result<(), String>),
     ServiceTested(Arc<AtomicBool>, Result<(), String>),
     Saved(Result<(), String>),
-    Recognized(u64, bool, String, Result<String, String>),
+    Recognized(u64, Option<u32>, String, Result<String, String>),
     PopupLanguagesChanged(usize, usize),
     PopupClosed(usize),
+    TranslationPreview(u64, Arc<AtomicBool>, String),
     Translated(u64, Arc<AtomicBool>, Result<String, String>),
 }
 static EVENTS: OnceLock<(mpsc::Sender<Event>, u32)> = OnceLock::new();
@@ -137,6 +138,7 @@ struct TranslationRequest {
     source: Arc<str>,
     pair: translate::LanguagePair,
     cancelled: Arc<AtomicBool>,
+    preview: Option<translate::LocalPreview>,
 }
 
 struct App {
@@ -150,9 +152,11 @@ struct App {
     result_popup: Option<(u64, ResultPopup)>,
     translation_source: Option<Arc<str>>,
     pending_translation: Option<TranslationRequest>,
+    local_preview: Option<translate::LocalPreview>,
     translation_workers: usize,
     warning: String,
     running: bool,
+    quitting: bool,
     busy: bool,
     ocr_checking: bool,
     ocr_status: String,
@@ -299,6 +303,7 @@ impl App {
         }
         use capture::CaptureAction;
         // Hide the previous result before the desktop is frozen for the next selection.
+        self.cancel_local_preview();
         self.result_popup.take();
         self.translation_source.take();
         self.pending_translation.take();
@@ -356,6 +361,7 @@ impl App {
         self.generation = self.generation.wrapping_add(1);
         let token = self.generation;
         let translate = matches!(action, CaptureAction::Translate);
+        let clipboard_at_selection = (!translate).then(capture::clipboard_sequence);
         let title = if translate {
             "翻译结果"
         } else {
@@ -383,7 +389,12 @@ impl App {
         let lang = self.cfg.language.clone();
         thread::spawn(move || {
             let result = ocr::recognize(&crop, &lang);
-            send(Event::Recognized(token, translate, lang, result));
+            send(Event::Recognized(
+                token,
+                clipboard_at_selection,
+                lang,
+                result,
+            ));
         });
     }
     fn active_popup(&self, token: u64) -> Option<&ResultPopup> {
@@ -412,13 +423,30 @@ impl App {
             return;
         };
         popup.set_text(crate::i18n::tr("正在翻译…"));
+        let cancelled = popup.closed_flag();
+        let source = Arc::clone(source);
+        self.cancel_local_preview();
+        let preview_token = Arc::clone(&cancelled);
+        self.local_preview = translate::LocalPreview::schedule(
+            Arc::clone(&source),
+            &self.cfg,
+            pair,
+            Arc::clone(&cancelled),
+            move |text| send(Event::TranslationPreview(token, preview_token, text)),
+        );
         self.pending_translation = Some(TranslationRequest {
             popup_token: token,
-            source: Arc::clone(source),
+            source,
             pair,
-            cancelled: popup.closed_flag(),
+            cancelled,
+            preview: self.local_preview.clone(),
         });
         self.run_pending_translation();
+    }
+    fn cancel_local_preview(&mut self) {
+        if let Some(preview) = self.local_preview.take() {
+            preview.cancel();
+        }
     }
     fn run_pending_translation(&mut self) {
         // Start a new language choice while the previous HTTP request winds down.
@@ -440,6 +468,7 @@ impl App {
                 &cfg,
                 request.pair,
                 &request.cancelled,
+                request.preview.as_ref(),
             );
             send(Event::Translated(
                 request.popup_token,
@@ -584,7 +613,7 @@ impl App {
         let id = unsafe { ui::menu(self.hwnd, &self.cfg, self.ocr_checking) };
         match id {
             ui::MENU_SETTINGS => self.settings(),
-            ui::MENU_EXIT => self.running = false,
+            ui::MENU_EXIT => self.request_exit(),
             ui::MENU_UPDATES => self.show_updates(),
             ui::MENU_REPAIR_OCR => {
                 self.settings();
@@ -677,6 +706,14 @@ impl App {
             send(Event::Checked(repo, manual, result));
         });
     }
+    fn request_exit(&mut self) {
+        if self.saving == 0 {
+            self.running = false;
+        } else if !self.quitting {
+            self.quitting = true;
+            self.notify("截图正在保存，保存完成后将退出。");
+        }
+    }
     fn install_when_idle(&mut self) {
         if self.busy
             || self.translation_workers != 0
@@ -696,7 +733,9 @@ impl App {
         }
     }
     fn handle(&mut self, event: Event) {
-        if self.installing && !matches!(event, Event::Installing(_)) {
+        if self.installing && !matches!(event, Event::Installing(_))
+            || self.quitting && !matches!(event, Event::Saved(_))
+        {
             return;
         }
         match event {
@@ -753,6 +792,9 @@ impl App {
                     Ok(()) => self.notify("截图已保存。"),
                     Err(e) => self.report(&e),
                 }
+                if self.quitting && self.saving == 0 {
+                    self.running = false;
+                }
             }
             Event::Dpi(hwnd, dpi, rect) => {
                 if let Some(s) = self
@@ -796,7 +838,7 @@ impl App {
             },
             Event::Close(w) => {
                 if w == self.hwnd as usize {
-                    self.running = false;
+                    self.request_exit();
                 }
                 if self
                     .settings
@@ -806,19 +848,21 @@ impl App {
                     self.settings.take();
                 }
             }
-            Event::Recognized(token, to_translate, language, out) => {
+            Event::Recognized(token, clipboard_at_selection, language, out) => {
                 self.busy = false;
-                if !to_translate {
+                if let Some(expected) = clipboard_at_selection {
                     let (message, fallback) = match out {
-                        Ok(text) => match capture::copy_text(&text) {
-                            Ok(()) => (text, "识别文字已复制。"),
-                            Err(_) => (
-                                format!(
-                                    "{}\r\n\r\n{text}",
-                                    crate::i18n::tr("剪贴板正忙，文字未复制。")
-                                ),
-                                "剪贴板正忙，文字未复制。",
-                            ),
+                        Ok(text) => match capture::copy_text(&text, expected) {
+                            Ok(capture::ClipboardWrite::Copied) => (text, "识别文字已复制。"),
+                            other => {
+                                let notice =
+                                    if matches!(other, Ok(capture::ClipboardWrite::Changed)) {
+                                        "已保留刚复制的内容。识别结果如下。"
+                                    } else {
+                                        "剪贴板正忙，文字未复制。"
+                                    };
+                                (format!("{}\r\n\r\n{text}", crate::i18n::tr(notice)), notice)
+                            }
                         },
                         Err(e) => (crate::i18n::message(&e), ""),
                     };
@@ -857,8 +901,18 @@ impl App {
                     .as_ref()
                     .is_some_and(|(_, popup)| popup.identity() == identity)
                 {
+                    self.cancel_local_preview();
                     self.translation_source.take();
                     self.pending_translation.take();
+                }
+            }
+            Event::TranslationPreview(token, cancelled, text) => {
+                if self.local_preview.is_some() && !cancelled.load(Ordering::Acquire) {
+                    if let Some(popup) = self.active_popup(token) {
+                        if Arc::ptr_eq(&cancelled, &popup.closed_flag()) {
+                            popup.set_local_preview(&text);
+                        }
+                    }
                 }
             }
             Event::Translated(token, cancelled, out) => {
@@ -866,6 +920,7 @@ impl App {
                 if !cancelled.load(Ordering::Acquire) {
                     if let Some(popup) = self.active_popup(token) {
                         popup.set_text(&out.unwrap_or_else(|error| crate::i18n::message(&error)));
+                        self.cancel_local_preview();
                     }
                 }
                 self.run_pending_translation();
@@ -914,9 +969,11 @@ pub fn run() -> Result<(), String> {
             result_popup: None,
             translation_source: None,
             pending_translation: None,
+            local_preview: None,
             translation_workers: 0,
             warning,
             running: true,
+            quitting: false,
             busy: false,
             ocr_checking: false,
             ocr_status: String::new(),

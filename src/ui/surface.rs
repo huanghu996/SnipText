@@ -113,7 +113,11 @@ unsafe extern "system" fn settings_surface_proc(
         return 0;
     }
     match message {
-        WM_COMMAND if (w >> 16) as u32 == EN_CHANGE => {
+        WM_COMMAND
+            if (w >> 16) as u32 == EN_CHANGE
+                || (w & 0xffff == super::services::THINKING
+                    && (w >> 16) as u32 == CBN_SELCHANGE) =>
+        {
             super::services::edit_changed(hwnd, w & 0xffff, surface);
         }
         WM_COMMAND

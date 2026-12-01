@@ -36,6 +36,7 @@ struct State {
     owner: HWND,
     closed: RefCell<Arc<AtomicBool>>,
     languages: LanguageControls,
+    local_preview: Cell<bool>,
     hwnd: Cell<HWND>,
     body: Cell<HWND>,
     hint: Cell<HWND>,
@@ -225,6 +226,7 @@ impl ResultPopup {
             owner,
             closed: RefCell::new(Arc::new(AtomicBool::new(false))),
             languages: LanguageControls::new(),
+            local_preview: Cell::new(false),
             hwnd: Cell::new(null_mut()),
             body: Cell::new(null_mut()),
             hint: Cell::new(null_mut()),
@@ -352,10 +354,18 @@ impl ResultPopup {
 
     /// Background work may finish after the user dismissed the window.
     pub fn set_text(&self, text: &str) -> bool {
+        self.set_result(text, false)
+    }
+
+    pub fn set_local_preview(&self, text: &str) -> bool {
+        self.set_result(text, true)
+    }
+
+    fn set_result(&self, text: &str, preview: bool) -> bool {
         if !self.is_open() {
             return false;
         }
-        let content = edit_text(text);
+        let content = crate::config::multiline_wide(text);
         unsafe {
             if SetWindowTextW(self.state.body.get(), content.as_ptr()) == 0 {
                 return false;
@@ -364,26 +374,11 @@ impl ResultPopup {
             SendMessageW(self.state.body.get(), EM_LINESCROLL, 0, -i32::MAX as isize);
         }
         self.state.wheel.set(0);
+        self.state.local_preview.set(preview);
         // Recompute each result from the original selection, so a shorter
         // translation can give the extra screen space back.
         self.state.arrange(self.state.dpi.get() == 0)
     }
-}
-
-fn edit_text(text: &str) -> Vec<u16> {
-    let mut result = Vec::with_capacity(text.len().saturating_add(1));
-    let mut after_cr = false;
-    for unit in text.encode_utf16() {
-        match unit {
-            10 if after_cr => (),
-            13 | 10 => result.extend_from_slice(&[13, 10]),
-            0 => result.push(0xfffd),
-            _ => result.push(unit),
-        }
-        after_cr = unit == 13;
-    }
-    result.push(0);
-    result
 }
 
 impl Drop for ResultPopup {
@@ -461,13 +456,22 @@ impl MeasuredContent {
     }
 }
 
-fn content_layout(w: i32, h: i32, dpi: u32, line: i32) -> ContentLayout {
+fn content_layout(
+    w: i32,
+    h: i32,
+    dpi: u32,
+    line: i32,
+    preview_width: Option<i32>,
+) -> ContentLayout {
     let footer = px(20, dpi);
     let gap = px(6, dpi);
     let pad = px(12, dpi);
-    let show_hint = w >= px(160, dpi) && h >= 3 * line + footer + gap + 2 * pad;
-    let text_area = if show_hint { h - footer - gap } else { h };
     let pad_x = pad.min((w - 2 * line).max(0) / 4);
+    let show_hint = match preview_width {
+        Some(width) => w - 2 * pad_x >= width && h >= line + 1 + footer + gap,
+        None => w >= px(160, dpi) && h >= 3 * line + footer + gap + 2 * pad,
+    };
+    let text_area = if show_hint { h - footer - gap } else { h };
     let pad_y = pad.min((text_area - line).max(0) / 4);
     let body = RECT {
         left: pad_x,
@@ -573,13 +577,24 @@ impl State {
         result
     }
 
+    fn parts(&self, w: i32, h: i32, dpi: u32, line: i32) -> ContentLayout {
+        let preview_width = self.local_preview.get().then(|| {
+            label_width(
+                self.hwnd.get(),
+                self.hint_font.get(),
+                tr("本地译文 · 等待在线结果"),
+            )
+        });
+        content_layout(w, h, dpi, line, preview_width)
+    }
+
     unsafe fn measure(&self, client: RECT, dpi: u32) -> MeasuredContent {
         let body = self.body.get();
         let area = self.languages.layout(client, dpi, self.hint_font.get());
         let (width, height) = size(area);
         self.fonts(dpi, height);
         let line = self.line_height.get().max(1);
-        let parts = content_layout(width, height, dpi, line);
+        let parts = self.parts(width, height, dpi, line);
         let (w, h) = size(parts.body);
         SetWindowPos(
             body,
@@ -694,7 +709,7 @@ impl State {
                     let header = maximum - size(measured.area).1;
                     let text_height = row_height.saturating_add(1 + 2 * px(12, dpi));
                     let candidate =
-                        content_layout(size(measured.area).0, text_height, dpi, measured.line);
+                        self.parts(size(measured.area).0, text_height, dpi, measured.line);
                     let footer_loss = if candidate.hint.is_some() {
                         px(20, dpi) + px(6, dpi)
                     } else {
@@ -746,12 +761,13 @@ impl State {
                         tr("滚动查看更多 · 点击任意位置关闭"),
                     )
                 };
-                let caption =
-                    if overflows && label_width(hwnd, self.hint_font.get(), scrolling) <= width {
-                        scrolling
-                    } else {
-                        brief
-                    };
+                let caption = if self.local_preview.get() {
+                    tr("本地译文 · 等待在线结果")
+                } else if overflows && label_width(hwnd, self.hint_font.get(), scrolling) <= width {
+                    scrolling
+                } else {
+                    brief
+                };
                 SetWindowTextW(self.hint.get(), crate::config::wide(caption).as_ptr());
                 SetWindowPos(
                     self.hint.get(),
@@ -765,6 +781,7 @@ impl State {
             } else {
                 ShowWindow(self.hint.get(), SW_HIDE);
             }
+            self.languages.follow_menu_anchor();
             true
         }
     }
@@ -906,17 +923,6 @@ unsafe extern "system" fn child_proc(
 mod tests {
     use super::*;
     #[test]
-    fn edit_text_preserves_mixed_scripts_and_normalizes_only_linebreaks_and_nul() {
-        let input = "\n简中\r繁中\r\n日本語😀\0\r\r\n\n";
-        let expected: Vec<u16> = "\r\n简中\r\n繁中\r\n日本語😀�\r\n\r\n\r\n"
-            .encode_utf16()
-            .chain([0])
-            .collect();
-        assert_eq!(edit_text(input), expected);
-        assert_eq!(edit_text(""), vec![0]);
-    }
-
-    #[test]
     fn a_partial_first_line_requires_height_even_when_the_edit_has_one_row() {
         for dpi in [96, 144, 192, 288] {
             let line = px(15, dpi);
@@ -924,7 +930,7 @@ mod tests {
                 let area = rect(0, 0, 221, height);
                 let measured = MeasuredContent {
                     area,
-                    parts: content_layout(221, height, dpi, line),
+                    parts: content_layout(221, height, dpi, line, None),
                     rows: 1,
                     line,
                 };
@@ -1013,14 +1019,23 @@ mod tests {
 
     #[test]
     fn small_client_areas_give_their_pixels_to_the_text() {
-        let low = content_layout(680, 22, 144, 21);
+        let low = content_layout(680, 22, 144, 21, None);
         assert_eq!(size(low.body).1, 22);
         assert!(low.hint.is_none() && !low.scrollbar_fits);
-        let narrow = content_layout(25, 840, 144, 32);
+        let narrow = content_layout(25, 840, 144, 32, None);
         assert_eq!(size(narrow.body).0, 25);
         assert!(narrow.hint.is_none() && !narrow.scrollbar_fits);
-        let normal = content_layout(400, 220, 144, 32);
+        let normal = content_layout(400, 220, 144, 32, None);
         assert!(normal.hint.is_some() && normal.scrollbar_fits);
+    }
+
+    #[test]
+    fn a_preview_can_identify_itself_as_soon_as_a_single_line_and_status_fit() {
+        let with_status = content_layout(539, 152, 144, 32, Some(300));
+        assert!(size(with_status.body).1 >= 32 && with_status.hint.is_some());
+        assert!(content_layout(539, 152, 144, 32, None).hint.is_none());
+        assert!(content_layout(219, 26, 144, 25, Some(100)).hint.is_none());
+        assert!(content_layout(219, 180, 144, 32, Some(300)).hint.is_none());
     }
 
     #[test]

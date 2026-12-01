@@ -179,3 +179,5 @@ GitHub 仓库发生跳转，请核对仓库名称。	GitHub 存放庫發生重�
 无法启动 Windows 更新助手。	無法啟動 Windows 更新輔助程式。	Could not start the Windows update helper.	Windows の更新ヘルパーを起動できませんでした。
 更新助手未能接手。请检查程序目录权限或 PowerShell 策略。	更新輔助程式未能接手。請檢查程式目錄權限或 PowerShell 原則。	The update helper did not take over. Check program-folder permissions and the PowerShell policy.	更新ヘルパーに引き継げませんでした。プログラムフォルダーのアクセス権と PowerShell のポリシーを確認してください。
 服务「{0}」：{1}	服務「{0}」：{1}	{0}: {1}	「{0}」：{1}
+这个模型不接受所选的思考设置。请换一个强度，或在此服务选择「跟随服务」。	此模型不接受選取的思考設定。請更換強度，或為此服務選擇「跟隨服務」。	This model rejected the reasoning setting. Choose another level or use the service default.	このモデルは指定した推論設定に対応していません。強度を変更するか、サービスの既定値を選んでください。
+接口已连通，但服务报告本次仍使用了思考。请检查模型是否支持关闭思考。	已連上介面，但服務回報這次仍使用了思考。請確認模型是否支援關閉思考。	Connected, but the service reported using reasoning on this request. Check whether this model supports turning reasoning off.	接続しましたが、このリクエストで推論が使用されたとサービスが報告しています。モデルで推論を無効にできるか確認してください。
