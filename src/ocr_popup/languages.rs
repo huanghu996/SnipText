@@ -261,6 +261,7 @@ impl LanguageControls {
         let old = state.closed.replace(Arc::new(AtomicBool::new(false)));
         old.store(true, Ordering::Release);
         self.replace_translation(None);
+        state.attribution.set(None);
         self.update_labels();
         state.arrange(false);
         let revision = self.revision.get().wrapping_add(1);

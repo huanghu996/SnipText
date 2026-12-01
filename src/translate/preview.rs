@@ -197,7 +197,35 @@ mod tests {
             observed.recv_timeout(Duration::from_secs(1)).unwrap(),
             "local result"
         );
-        assert_eq!(preview.result().unwrap(), "local result");
+        let cfg = Config {
+            online_services: vec![serde_json::from_value(serde_json::json!({
+                "id":"fixture", "name":"样本服务", "base":"http://localhost", "model":"fixture"
+            }))
+            .unwrap()],
+            ..Config::default()
+        };
+        for (online, expected) in [
+            (
+                Ok("local result".into()),
+                super::super::TranslationSource::Online("样本服务".into()),
+            ),
+            (
+                Err("fixture offline".into()),
+                super::super::TranslationSource::Local,
+            ),
+        ] {
+            let final_result = super::super::translate_with(
+                "Hello",
+                &cfg,
+                LanguagePair::EN_ZH,
+                &AtomicBool::new(false),
+                |_| online.clone(),
+                || preview.result(),
+            )
+            .unwrap();
+            assert_eq!(final_result.text, "local result");
+            assert_eq!(final_result.source, expected);
+        }
         assert_eq!(starts.iter().count(), 1);
     }
 

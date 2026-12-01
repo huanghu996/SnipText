@@ -31,6 +31,13 @@ pub(super) fn apply(body: &mut Value, url: &Url, level: ThinkingLevel) {
         host if level == ThinkingLevel::Off && host.ends_with(".maas.aliyuncs.com") => {
             body["enable_thinking"] = json!(false);
         }
+        "api.openai.com" => body["reasoning_effort"] = json!(effort),
+        host if host.ends_with(".openai.azure.com") => body["reasoning_effort"] = json!(effort),
+        _ if level == ThinkingLevel::Off => {
+            // Custom chat-template endpoints can accept reasoning_effort=none
+            // and still produce reasoning tokens. Switch off the template itself.
+            body["chat_template_kwargs"] = json!({"enable_thinking": false});
+        }
         _ => body["reasoning_effort"] = json!(effort),
     }
 }
@@ -39,6 +46,7 @@ pub(super) fn matches_rejection(bytes: &[u8]) -> bool {
     let message = String::from_utf8_lossy(bytes).to_ascii_lowercase();
     [
         "reasoning_effort",
+        "chat_template_kwargs",
         "enable_thinking",
         "reasoning.effort",
         "thinking.type",
@@ -72,6 +80,11 @@ mod tests {
         for (host, off, high) in [
             (
                 "example.test",
+                json!({"chat_template_kwargs":{"enable_thinking":false}}),
+                json!({"reasoning_effort":"high"}),
+            ),
+            (
+                "api.openai.com",
                 json!({"reasoning_effort":"none"}),
                 json!({"reasoning_effort":"high"}),
             ),
@@ -97,7 +110,7 @@ mod tests {
             ),
             (
                 "openrouter.ai.example.test",
-                json!({"reasoning_effort":"none"}),
+                json!({"chat_template_kwargs":{"enable_thinking":false}}),
                 json!({"reasoning_effort":"high"}),
             ),
         ] {

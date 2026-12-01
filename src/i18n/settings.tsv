@@ -10,7 +10,7 @@ OCR 并复制	OCR 並複製	Recognize and copy text	文字を認識してコピ�
 文字识别	文字辨識	Text recognition	文字認識
 启动	啟動	Startup	起動
 配置迁移	設定移轉	Backup	設定の移行
-通用	一般	General	一般
+语言设置	語言設定	Language	言語設定
 关于我们	關於	About	アプリ情報
 中英文（默认）	中文與英文（預設）	Chinese and English (default)	中国語と英語（既定）
 英语专用	僅英文	English only	英語のみ
@@ -90,7 +90,8 @@ GitHub 更新仓库	GitHub 更新儲存庫	Update repository	更新先リポジ�
 请在安装目录中打开 THIRD-PARTY-NOTICES.txt 查看许可索引。	請在安裝目錄中開啟 THIRD-PARTY-NOTICES.txt 查看授權索引。	Open THIRD-PARTY-NOTICES.txt in the installation folder to see the license index.	インストール先の THIRD-PARTY-NOTICES.txt を開くと、ライセンス一覧を確認できます。
 无法打开浏览器，请检查默认浏览器设置。	無法開啟瀏覽器，請檢查預設瀏覽器設定。	Your browser could not open. Check the default browser setting.	ブラウザーを開けません。既定のブラウザー設定を確認してください。
 保存设置	儲存設定	Save settings	設定を保存
-本地译文等待时间（秒）	本機譯文等待時間（秒）	Local preview delay (seconds)	ローカル訳を表示するまでの秒数
+本地译文等待时间（秒）	本機譯文等待時間（秒）	Local preview delay (s)	ローカル訳の待ち時間（秒）
+在线并发数	線上並行數	Parallel requests	同時リクエスト数
 0（关闭）	0（關閉）	0 (Off)	0（オフ）
 在线翻译仍在等待时，先显示本地英译中结果。在线译文返回后会自动替换。	等候線上翻譯時，先顯示本機英譯中結果。收到線上譯文後會自動取代。	If the online translation is still pending, show a local English-to-Chinese preview. The online result replaces it when ready.	オンライン翻訳の応答が遅いときは、まずローカルの英語→中国語訳を表示し、オンラインの訳文が届くと自動で差し替えます。
 模型思考	模型思考	Reasoning	思考レベル

@@ -17,6 +17,7 @@ pub use services::{
 };
 
 pub const ACTIONS: [&str; 3] = ["截图", "OCR 并复制", "截图翻译"];
+pub const MAX_ONLINE_CONCURRENCY: u32 = 8;
 pub const LANGUAGES: [(&str, &str); 6] = [
     ("zh-Hans", "中英文（默认）"),
     ("en", "英语专用"),
@@ -38,6 +39,8 @@ pub struct Config {
     pub offline: bool,
     #[serde(deserialize_with = "read_preview_delay")]
     pub local_preview_delay_secs: u32,
+    #[serde(deserialize_with = "read_online_concurrency")]
+    pub online_concurrency: u32,
     pub online_services: Vec<OnlineService>,
     pub local_translation_position: Option<usize>,
     pub autostart: bool,
@@ -55,6 +58,7 @@ impl Default for Config {
             language: "zh-Hans".into(),
             offline: false,
             local_preview_delay_secs: 3,
+            online_concurrency: 1,
             online_services: Vec::new(),
             local_translation_position: None,
             autostart: true,
@@ -71,6 +75,10 @@ fn previous_ui_language() -> String {
 
 fn read_preview_delay<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     u32::deserialize(d).map(|seconds| seconds.min(60))
+}
+
+fn read_online_concurrency<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    i64::deserialize(d).map(|n| n.clamp(1, i64::from(MAX_ONLINE_CONCURRENCY)) as u32)
 }
 
 impl Config {
@@ -350,10 +358,22 @@ mod tests {
         assert_eq!(cfg.language, "zh-Hans");
         assert_eq!(cfg.ui_language, "system");
         assert_eq!(cfg.local_preview_delay_secs, 3);
+        assert_eq!(cfg.online_concurrency, 1);
         let saved: Config = serde_json::from_str(r#"{"language":"en"}"#).unwrap();
         assert_eq!(saved.language, "en");
         assert_eq!(saved.ui_language, "zh-Hans");
         assert_eq!(saved.local_preview_delay_secs, 3);
+        assert_eq!(saved.online_concurrency, 1);
+        for (input, expected) in [(-3, 1), (0, 1), (1, 1), (4, 4), (8, 8), (60, 8)] {
+            let loaded = decode(format!(r#"{{"online_concurrency":{input}}}"#).as_bytes()).unwrap();
+            assert_eq!(loaded.online_concurrency, expected);
+            assert_eq!(
+                decode(&serde_json::to_vec(&loaded).unwrap())
+                    .unwrap()
+                    .online_concurrency,
+                expected
+            );
+        }
         for (input, expected) in [(0, 0), (7, 7), (60, 60), (86400, 60)] {
             let cfg =
                 decode(format!(r#"{{"local_preview_delay_secs":{input}}}"#).as_bytes()).unwrap();

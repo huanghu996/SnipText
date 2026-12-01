@@ -1,4 +1,4 @@
-use crate::config::{wide, Config, OnlineService, ACTIONS, LANGUAGES};
+use crate::config::{wide, Config, OnlineService, ACTIONS, LANGUAGES, MAX_ONLINE_CONCURRENCY};
 use crate::i18n::{message, tr, PREFERENCES};
 use crate::save_image;
 use std::sync::{
@@ -437,7 +437,7 @@ pub enum SettingsPage {
     Translation,
     Startup,
     Migration,
-    General,
+    Language,
     About,
 }
 
@@ -448,7 +448,7 @@ impl SettingsPage {
         Self::Translation,
         Self::Startup,
         Self::Migration,
-        Self::General,
+        Self::Language,
         Self::About,
     ];
 
@@ -459,7 +459,7 @@ impl SettingsPage {
             Self::Translation => "翻译",
             Self::Startup => "启动",
             Self::Migration => "配置迁移",
-            Self::General => "通用",
+            Self::Language => "语言设置",
             Self::About => "关于我们",
         })
     }
@@ -480,6 +480,7 @@ pub struct Settings {
     ui_language: HWND,
     mode: HWND,
     preview_delay: HWND,
+    online_concurrency: HWND,
     services: ServiceEditor,
     ocr_status: HWND,
     ocr_report: HWND,
@@ -541,6 +542,10 @@ impl Settings {
         set_sel(self.ui_language, preference_index(&cfg.ui_language));
         set_sel(self.mode, cfg.offline as usize);
         set_sel(self.preview_delay, cfg.local_preview_delay_secs as usize);
+        set_sel(
+            self.online_concurrency,
+            (cfg.online_concurrency - 1) as usize,
+        );
         set_checked(self.startup, cfg.autostart);
         set_checked(self.auto, cfg.auto_update);
         set_text(self.repo, &cfg.update_repo);
@@ -830,14 +835,24 @@ impl Settings {
             [427, 100, 241, 110],
         );
         let services = ServiceEditor::new(&form, &cfg.online_services, cfg.local_position());
-        form.label("本地译文等待时间（秒）", [208, 464, 300, 25]);
+        form.label("本地译文等待时间（秒）", [208, 464, 170, 25]);
         let mut delays = vec![tr("0（关闭）").to_owned()];
         delays.extend((1..=60).map(|seconds| seconds.to_string()));
         let preview_delay = form.combo(
             570,
             &delays.iter().map(String::as_str).collect::<Vec<_>>(),
             cfg.local_preview_delay_secs as usize,
-            [520, 459, 148, 220],
+            [382, 459, 111, 220],
+        );
+        form.label("在线并发数", [503, 464, 110, 25]);
+        let limits: Vec<_> = (1..=MAX_ONLINE_CONCURRENCY)
+            .map(|limit| limit.to_string())
+            .collect();
+        let online_concurrency = form.combo(
+            572,
+            &limits.iter().map(String::as_str).collect::<Vec<_>>(),
+            (cfg.online_concurrency - 1) as usize,
+            [617, 459, 51, 200],
         );
         form.label(
             "在线翻译仍在等待时，先显示本地英译中结果。在线译文返回后会自动替换。",
@@ -882,7 +897,7 @@ impl Settings {
             [208, 329, 460, 43],
         );
 
-        form.building_page.set(Some(SettingsPage::General));
+        form.building_page.set(Some(SettingsPage::Language));
         form.title("界面语言", [208, 83, 460, 27], TextRole::Section);
         let options: Vec<_> = PREFERENCES
             .iter()
@@ -976,6 +991,7 @@ impl Settings {
             ui_language,
             mode,
             preview_delay,
+            online_concurrency,
             services,
             ocr_status,
             ocr_report,
@@ -1012,6 +1028,7 @@ impl Settings {
                     .into(),
                 offline: sel(self.mode) == 1,
                 local_preview_delay_secs: sel(self.preview_delay) as u32,
+                online_concurrency: sel(self.online_concurrency) as u32 + 1,
                 online_services,
                 local_translation_position: self.services.local_position(),
                 autostart: checked(self.startup),

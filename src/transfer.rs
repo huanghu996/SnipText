@@ -222,6 +222,7 @@ mod tests {
             keys: ["Ctrl+1".into(), "Ctrl+2".into(), "Ctrl+3".into()],
             local_translation_position: Some(1),
             local_preview_delay_secs: 8,
+            online_concurrency: 4,
             online_services: vec![
                 service.clone(),
                 OnlineService {

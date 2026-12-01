@@ -1,7 +1,9 @@
 //! A non-activating OCR or translation result window, owned by the desktop UI thread.
+mod attribution;
 mod languages;
 use crate::i18n::tr;
-use crate::translate::LanguagePair;
+use crate::translate::{LanguagePair, TranslationSource};
+use attribution::Attribution;
 use languages::LanguageControls;
 use std::cell::{Cell, RefCell};
 use std::mem::{size_of, zeroed};
@@ -37,6 +39,7 @@ struct State {
     owner: HWND,
     closed: RefCell<Arc<AtomicBool>>,
     languages: LanguageControls,
+    attribution: Attribution,
     local_preview: Cell<bool>,
     hint_caption: RefCell<String>,
     ocr_copy_notice: Cell<bool>,
@@ -234,6 +237,7 @@ impl ResultPopup {
             owner,
             closed: RefCell::new(Arc::new(AtomicBool::new(false))),
             languages: LanguageControls::new(translate),
+            attribution: Attribution::default(),
             local_preview: Cell::new(false),
             hint_caption: RefCell::default(),
             ocr_copy_notice: Cell::new(false),
@@ -319,7 +323,9 @@ impl ResultPopup {
             }
             popup.state.body.set(body);
             popup.state.hint.set(hint);
-            if !popup.state.languages.prepare(hwnd) {
+            if !popup.state.languages.prepare(hwnd)
+                || (translate && !popup.state.attribution.prepare(hwnd))
+            {
                 return Err(tr("无法初始化结果悬浮窗。").into());
             }
             for child in [body, hint] {
@@ -395,19 +401,30 @@ impl ResultPopup {
                     .as_deref()
                     .is_some_and(|source| source != text),
         );
-        self.state.write_body(text) && self.finish_result(None, false)
+        self.state.write_body(text) && self.finish_result(None, false, None)
     }
 
     pub fn set_local_preview(&self, text: String) -> bool {
-        self.state.write_body(&text) && self.finish_result(Some(text), true)
+        self.state.write_body(&text)
+            && self.finish_result(Some(text), true, Some(TranslationSource::Local))
     }
 
-    pub fn set_translation(&self, text: String) -> bool {
-        self.state.write_body(&text) && self.finish_result(Some(text), false)
+    pub fn set_translation(&self, text: String, source: TranslationSource) -> bool {
+        self.state.write_body(&text) && self.finish_result(Some(text), false, Some(source))
     }
 
-    fn finish_result(&self, translation: Option<String>, preview: bool) -> bool {
+    fn finish_result(
+        &self,
+        translation: Option<String>,
+        preview: bool,
+        source: Option<TranslationSource>,
+    ) -> bool {
         self.state.local_preview.set(preview);
+        self.state.attribution.set(
+            source
+                .as_ref()
+                .filter(|_| translation.as_ref().is_some_and(|s| !s.is_empty())),
+        );
         self.state.languages.replace_translation(translation);
         // Recompute each result from the original selection, so a shorter
         // translation can give the extra screen space back.
@@ -638,11 +655,12 @@ impl State {
         content_layout(w, h, dpi, line, preview_width)
     }
 
-    unsafe fn measure(&self, client: RECT, dpi: u32) -> MeasuredContent {
+    unsafe fn measure(&self, mut client: RECT, dpi: u32) -> MeasuredContent {
         let body = self.body.get();
         if self.dpi.get() != dpi {
             self.fonts(dpi, size(client).1);
         }
+        client.bottom = (client.bottom - self.attribution.reserved(dpi)).max(0);
         let area = self.languages.layout(client, dpi, self.hint_font.get());
         let (width, height) = size(area);
         self.fonts(dpi, height);
@@ -742,7 +760,8 @@ impl State {
             let base = self.baseline.get();
             let work = self.work_area.get();
             let maximum = (size(work).1 - border).max(1);
-            client.bottom = (size(base).1 - border).clamp(1, maximum);
+            let source_space = self.attribution.reserved(dpi);
+            client.bottom = (size(base).1 - border).clamp((source_space + 1).min(maximum), maximum);
             ShowScrollBar(body, SB_VERT, 0);
             let mut measured = self.measure(client, dpi);
             if measured.rows == 1 && measured.overflows() && client.bottom < maximum {
@@ -801,6 +820,42 @@ impl State {
             let text_rect = measured.area;
             let parts = measured.parts;
             ShowScrollBar(body, SB_VERT, (parts.scrollbar_fits && overflows) as i32);
+            if source_space > 0 {
+                let (width, height) = size(parts.body);
+                let occupied = measured
+                    .rows
+                    .saturating_mul(measured.line)
+                    .saturating_add(1)
+                    .min(height)
+                    .max(0);
+                let x = text_rect.left + parts.body.left;
+                let y = text_rect.top + parts.body.top;
+                if occupied < height {
+                    SetWindowPos(
+                        body,
+                        null_mut(),
+                        x,
+                        y,
+                        width,
+                        occupied,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+                let top = y + occupied + px(3, dpi);
+                let available_right = if top < client.bottom - source_space {
+                    text_rect.right
+                } else {
+                    client.right
+                };
+                let caption = RECT {
+                    left: x,
+                    top,
+                    right: (available_right - parts.body.left).max(x + 1),
+                    bottom: y + occupied + source_space,
+                };
+                self.attribution
+                    .position(caption, self.hint_font.get(), dpi);
+            }
             if let Some(hint) = parts.hint {
                 let (width, height) = size(hint);
                 let brief = tr("点击其他位置关闭");
@@ -818,7 +873,7 @@ impl State {
                     self.hint.get(),
                     null_mut(),
                     text_rect.left + hint.left,
-                    text_rect.top + hint.top,
+                    text_rect.top + hint.top + source_space,
                     width,
                     height,
                     SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
@@ -945,7 +1000,8 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             }
             WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT => {
                 let dc = wp as HDC;
-                let secondary = lp as HWND == state.hint.get();
+                let secondary =
+                    lp as HWND == state.hint.get() || lp as HWND == state.attribution.label.get();
                 SetTextColor(
                     dc,
                     GetSysColor(if secondary {
@@ -959,6 +1015,7 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             }
             WM_NCDESTROY => {
                 state.closed.borrow().store(true, Ordering::Release);
+                state.attribution.close();
                 state.languages.close_menu();
                 state.languages.source.take();
                 state.languages.translation.take();

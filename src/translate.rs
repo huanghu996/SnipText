@@ -1,5 +1,7 @@
+mod concurrency;
 mod languages;
 mod reasoning;
+pub use concurrency::set_online_concurrency;
 pub use languages::{Language, LanguagePair};
 mod preview;
 pub use preview::LocalPreview;
@@ -17,12 +19,34 @@ use std::time::Duration;
 const ONLINE_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const CANCELLED: &str = "翻译已取消。";
 
+#[derive(Debug, Eq, PartialEq)]
+pub struct Translation {
+    pub text: String,
+    pub source: TranslationSource,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TranslationSource {
+    Local,
+    Online(String),
+}
+
+impl TranslationSource {
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Local => crate::i18n::tr("本地英译中"),
+            Self::Online(name) => name,
+        }
+    }
+}
+
 pub fn test_service(
     service: &OnlineService,
     key: String,
     cancelled: &AtomicBool,
 ) -> Result<(), String> {
     let result = request_completion(
+        &concurrency::ONLINE,
         "Hello.",
         service,
         LanguagePair::EN_ZH,
@@ -46,7 +70,7 @@ pub fn translate_selection(
     pair: LanguagePair,
     cancelled: &AtomicBool,
     preview: Option<&LocalPreview>,
-) -> Result<String, String> {
+) -> Result<Translation, String> {
     let result = translate_with(
         text,
         cfg,
@@ -78,6 +102,32 @@ enum Engine<'a> {
     Local,
 }
 
+impl Engine<'_> {
+    fn source(&self, position: usize) -> TranslationSource {
+        let Self::Online(service) = self else {
+            return TranslationSource::Local;
+        };
+        // Keep configured display names on one line, including names from
+        // older settings. Preserve normal Unicode text and emoji joiners.
+        let control = |ch: char| {
+            ch.is_control()
+                || matches!(ch,
+                    '\u{061c}' | '\u{200b}' | '\u{200e}'..='\u{200f}'
+                    | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+                )
+        };
+        let name = service
+            .name
+            .trim_matches(|ch: char| ch.is_whitespace() || control(ch))
+            .replace(control, " ");
+        TranslationSource::Online(if name.is_empty() {
+            crate::i18n::format("服务 {0}", &[&position.to_string()])
+        } else {
+            name
+        })
+    }
+}
+
 fn translate_with(
     text: &str,
     cfg: &Config,
@@ -85,7 +135,7 @@ fn translate_with(
     cancelled: &AtomicBool,
     mut online: impl FnMut(&OnlineService) -> Result<String, String>,
     local: impl Fn() -> Result<String, String>,
-) -> Result<String, String> {
+) -> Result<Translation, String> {
     if cancelled.load(Ordering::Acquire) {
         return Err(CANCELLED.into());
     }
@@ -128,29 +178,14 @@ fn translate_with(
         if cancelled.load(Ordering::Acquire) {
             return Err(CANCELLED.into());
         }
+        let source = engine.source(index + 1);
         match result {
-            Ok(translation) => return Ok(translation),
+            Ok(text) => return Ok(Translation { text, source }),
             Err(reason) => {
-                let name = match engine {
-                    Engine::Local => crate::i18n::tr("本地英译中").to_owned(),
-                    Engine::Online(service) => {
-                        let name: String = service
-                            .name
-                            .trim()
-                            .chars()
-                            .filter(|c| !c.is_control())
-                            .take(80)
-                            .collect();
-                        if name.is_empty() {
-                            crate::i18n::format("服务 {0}", &[&(index + 1).to_string()])
-                        } else {
-                            name
-                        }
-                    }
-                };
+                let short_name: String = source.label().chars().take(80).collect();
                 failures.push(crate::i18n::format(
                     "服务「{0}」：{1}",
-                    &[&name, &crate::i18n::message(&reason)],
+                    &[&short_name, &crate::i18n::message(&reason)],
                 ));
             }
         }
@@ -186,7 +221,16 @@ fn request_service(
     timeout: Duration,
     read_key: impl FnOnce(&OnlineService) -> Result<String, String>,
 ) -> Result<String, String> {
-    request_completion(text, service, pair, cancelled, timeout, read_key).map(|reply| reply.content)
+    request_completion(
+        &concurrency::ONLINE,
+        text,
+        service,
+        pair,
+        cancelled,
+        timeout,
+        read_key,
+    )
+    .map(|reply| reply.content)
 }
 
 struct ServiceReply {
@@ -195,6 +239,7 @@ struct ServiceReply {
 }
 
 fn request_completion(
+    limit: &concurrency::OnlineLimit,
     text: &str,
     service: &OnlineService,
     pair: LanguagePair,
@@ -235,8 +280,9 @@ fn request_completion(
         "stream": false
     });
     reasoning::apply(&mut body, &url, service.thinking);
-    // A window may close while the worker reads this service's credentials
-    // or prepares the request. Check again immediately before transmitting.
+    // Hold capacity for the actual transfer, including the response body.
+    // An in-flight request still occupies the connection if its popup closes.
+    let permit = limit.acquire(cancelled)?;
     if cancelled.load(Ordering::Acquire) {
         return Err(CANCELLED.into());
     }
@@ -268,6 +314,10 @@ fn request_completion(
         .take(LIMIT + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| "翻译服务响应中断或读取超时。")?;
+    drop(permit);
+    if cancelled.load(Ordering::Acquire) {
+        return Err(CANCELLED.into());
+    }
     if bytes.len() as u64 > LIMIT {
         return Err("翻译服务返回的内容过大。".into());
     }
@@ -475,7 +525,39 @@ mod tests {
                     && err.contains(local),
                 "{locale}: {err}"
             );
+            let expected_local = match locale {
+                "en" => "Local EN → ZH",
+                "ja" => "ローカル英中翻訳",
+                "zh-Hant" => "本機英譯中",
+                _ => "本地英译中",
+            };
+            assert_eq!(TranslationSource::Local.label(), expected_local);
+            let mut custom = cfg.online_services[0].clone();
+            custom.name = "本地英译中".into();
+            // A user-chosen name is opaque, even if it matches a resource key.
+            assert_eq!(Engine::Online(&custom).source(1).label(), "本地英译中");
+            custom.name = "\n\u{202e} ".into();
+            assert_eq!(
+                Engine::Online(&custom).source(2).label(),
+                crate::i18n::format("服务 {0}", &["2"])
+            );
         }
+    }
+
+    #[test]
+    fn source_contains_the_complete_single_line_display_name_only() {
+        let mut entry = service(
+            "private-fixture-id",
+            "https://fixture.example.test/private-address",
+        );
+        let long = "测试服务 👩‍💻".repeat(23);
+        entry.name = format!(" \r{}\n组\u{202e}二\u{0085}号\t", long);
+        let source = Engine::Online(&entry).source(4);
+        assert_eq!(
+            source,
+            TranslationSource::Online(format!("{long} 组 二 号"))
+        );
+        assert!(source.label().chars().count() > 80);
     }
 
     #[test]
@@ -501,7 +583,7 @@ mod tests {
             ),
             (
                 422,
-                r#"{"error":{"param":"reasoning_effort","message":"synthetic-private"}}"#,
+                r#"{"error":{"param":"chat_template_kwargs","message":"synthetic-private"}}"#,
                 "",
                 false,
                 Some("跟随服务"),
@@ -521,7 +603,7 @@ mod tests {
                     assert!(request.starts_with("POST /draft-api/chat/completions "));
                     assert_eq!(header, (!draft_key.is_empty()).then(|| format!("Bearer {draft_key}")));
                     assert_eq!(payload["model"], "synthetic-unsaved-model");
-                    assert_eq!(payload["reasoning_effort"], "none");
+                    assert_custom_thinking_off(&payload);
                     assert_eq!(payload["messages"][1], json!({"role":"user","content":"Hello."}));
                     assert!(payload["messages"][0]["content"].as_str().unwrap().contains("from English into Simplified Chinese"));
                     assert_eq!(payload["messages"].as_array().unwrap().len(), 2);
@@ -629,7 +711,10 @@ mod tests {
                     no_local
                 )
                 .unwrap(),
-                "在线译文"
+                Translation {
+                    text: "在线译文".into(),
+                    source: TranslationSource::Online(cfg.online_services[0].name.clone()),
+                }
             );
             let only_local = Config {
                 offline: true,
@@ -711,7 +796,18 @@ mod tests {
                 |s| attempt(&s.id),
                 || attempt("local"),
             );
-            assert_eq!(result.unwrap(), "译文");
+            let source = if winner == "local" {
+                TranslationSource::Local
+            } else {
+                TranslationSource::Online(format!("测试服务 {winner}"))
+            };
+            assert_eq!(
+                result.unwrap(),
+                Translation {
+                    text: "译文".into(),
+                    source
+                }
+            );
             assert_eq!(*attempts.borrow(), expected);
         }
         cfg.offline = false;
@@ -741,7 +837,10 @@ mod tests {
                 || Ok("本地译文".into())
             )
             .unwrap(),
-            "本地译文"
+            Translation {
+                text: "本地译文".into(),
+                source: TranslationSource::Local
+            }
         );
     }
 
@@ -801,7 +900,7 @@ mod tests {
         cancelled: &AtomicBool,
         timeout: Duration,
         mut read_key: impl FnMut(&OnlineService) -> Result<String, String>,
-    ) -> Result<String, String> {
+    ) -> Result<Translation, String> {
         let cfg = Config {
             online_services: services.to_vec(),
             ..Config::default()
@@ -955,7 +1054,7 @@ mod tests {
         stream
     }
 
-    fn read_request(socket: &TcpStream) -> (String, Option<String>, Value) {
+    pub(super) fn read_request(socket: &TcpStream) -> (String, Option<String>, Value) {
         let mut input = BufReader::new(socket);
         let mut request = String::new();
         input.read_line(&mut request).unwrap();
@@ -993,7 +1092,7 @@ mod tests {
             assert!(first.starts_with("POST /v1/chat/completions "));
             assert_eq!(bearer.as_deref(), auth.then_some("Bearer fixture-key"));
             assert_eq!(data.as_object().unwrap().len(), 4);
-            assert_eq!(data["reasoning_effort"], "none");
+            assert_custom_thinking_off(&data);
             assert_eq!(data["stream"], false);
             assert_eq!(data["messages"].as_array().unwrap().len(), 2);
             assert_eq!(
@@ -1039,7 +1138,7 @@ mod tests {
         (base, server)
     }
 
-    fn service(id: &str, base: &str) -> OnlineService {
+    pub(super) fn service(id: &str, base: &str) -> OnlineService {
         OnlineService {
             id: id.into(),
             name: format!("测试服务 {id}"),
@@ -1050,11 +1149,26 @@ mod tests {
         }
     }
 
+    fn assert_custom_thinking_off(body: &Value) {
+        assert_eq!(
+            body["chat_template_kwargs"],
+            json!({"enable_thinking": false})
+        );
+        for absent in [
+            "reasoning_effort",
+            "chat_template_kwargs.enable_thinking",
+            "enable_thinking",
+            "extra_body",
+        ] {
+            assert!(body.get(absent).is_none(), "unexpected field {absent}");
+        }
+    }
+
     #[test]
     fn online_translation_sends_the_selected_effort_and_returns_only_the_translation() {
         use crate::config::ThinkingLevel;
         for (level, field) in [
-            (ThinkingLevel::Off, Some("none")),
+            (ThinkingLevel::Off, None),
             (ThinkingLevel::Low, Some("low")),
             (ThinkingLevel::Medium, Some("medium")),
             (ThinkingLevel::High, Some("high")),
@@ -1084,7 +1198,12 @@ mod tests {
                 assert_eq!(text, "Translated text");
                 let body = worker.join().unwrap();
                 assert_eq!(body.get("reasoning_effort").and_then(Value::as_str), field);
-                if field.is_none() {
+                if level == ThinkingLevel::Off {
+                    assert_custom_thinking_off(&body);
+                } else {
+                    assert!(body.get("chat_template_kwargs").is_none());
+                }
+                if level == ThinkingLevel::ServiceDefault {
                     assert_eq!(body.as_object().unwrap().len(), 3);
                 }
             });
@@ -1111,7 +1230,13 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(result, "译文");
+        assert_eq!(
+            result,
+            Translation {
+                text: "译文".into(),
+                source: TranslationSource::Online("测试服务 winner".into()),
+            }
+        );
         assert_eq!(lookups, ["slow", "limited", "winner"]);
         assert_eq!(
             server.join().unwrap(),

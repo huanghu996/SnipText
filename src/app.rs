@@ -44,7 +44,7 @@ enum Event {
     PopupLanguagesChanged(usize, usize),
     PopupClosed(usize),
     TranslationPreview(u64, Arc<AtomicBool>, String),
-    Translated(u64, Arc<AtomicBool>, Result<String, String>),
+    Translated(u64, Arc<AtomicBool>, Result<translate::Translation, String>),
 }
 static EVENTS: OnceLock<(mpsc::Sender<Event>, u32)> = OnceLock::new();
 static EXPLORER: OnceLock<u32> = OnceLock::new();
@@ -266,6 +266,8 @@ impl App {
             self.update_status = "更新设置已保存。".into();
         }
         self.cfg = cfg;
+        translate::set_online_concurrency(self.cfg.online_concurrency);
+        self.run_pending_translation();
         crate::i18n::apply(&self.cfg.ui_language);
         self.warning = if unavailable.is_empty() {
             String::new()
@@ -284,7 +286,7 @@ impl App {
         if language_changed {
             self.settings();
             if let Some(form) = &mut self.settings {
-                form.select_page(ui::SettingsPage::General);
+                form.select_page(ui::SettingsPage::Language);
             }
         }
         if self.cfg.auto_update && (repo_changed || enable_updates) {
@@ -478,9 +480,10 @@ impl App {
         }
     }
     fn run_pending_translation(&mut self) {
-        // Start a new language choice while the previous HTTP request winds down.
-        // Rapid edits replace the queued request instead of accumulating workers.
-        if self.translation_workers >= 2 {
+        // The transport limits actual HTTP requests. Keep one extra worker for
+        // the newest choice to wait for a slot or translate entirely offline.
+        // Rapid edits replace the one pending item instead of building a backlog.
+        if self.translation_workers >= self.cfg.online_concurrency as usize + 1 {
             return;
         }
         let Some(request) = self.pending_translation.take() else {
@@ -923,8 +926,8 @@ impl App {
                 if !cancelled.load(Ordering::Acquire) {
                     if let Some(popup) = self.active_popup(token) {
                         match out {
-                            Ok(text) => {
-                                popup.set_translation(text);
+                            Ok(translation) => {
+                                popup.set_translation(translation.text, translation.source);
                             }
                             Err(error) => {
                                 popup.set_text(&crate::i18n::message(&error));
@@ -968,6 +971,7 @@ pub fn run() -> Result<(), String> {
             Err(e) => (Config::default(), false, e),
         };
         crate::i18n::apply(&cfg.ui_language);
+        translate::set_online_concurrency(cfg.online_concurrency);
         let mut app = App {
             hwnd,
             icon,
