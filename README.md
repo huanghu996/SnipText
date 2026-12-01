@@ -12,25 +12,21 @@
 
 开始截图时屏幕会变暗，框里的内容保持原来的亮度。用 **Alt + A** 框好后，也可以点 **提取文字** 或 **翻译** 直接处理同一块选区。按 **Enter** 复制截图，按 **Esc** 或点 **×** 取消。用 **Alt + S** 或 **Alt + Q** 选好区域就执行，点两下或拖选都可以。
 
+识别和翻译的结果窗都跟选框一样宽、一样高。框一行字，出来的就是一条窄窗；框一整段，窗口也会跟着变大。文字放不下时，在窗内滚动就能继续看。
+
 ## 第一次用翻译
 
-**在线翻译只需要填一次自己的智谱 API Key。**
+**只想把英文翻成中文，可以直接按 Alt + Q 框选。** 安装包自带本地英译中引擎，无需密钥，断网也能用。从旧版自动升级、电脑里还没有本地组件时，第一次用本地翻译需要联网补齐。
 
-1. 双击任务栏右下角的 SnipText 图标，在左边选「翻译」，再选列表里默认的智谱服务。如果之前删过，也可以用智谱预设加回来。
-2. 点「获取智谱密钥」，登录自己的智谱账号，创建并复制一个 API Key。
-3. 回到 SnipText，把它粘贴到「API 密钥」，点「保存设置」。按 **Alt + Q** 框一段外文就能看中文翻译了。
+要翻译其他语言，或者想优先用自己的在线服务，可以这样设置。
 
-内置的模型是 **GLM-4-Flash-250414**。密钥保存在 Windows 凭据管理器里。在线翻译只发送框里识别出的文字，图片留在本机。已有其他兼容服务的地址、模型和密钥也可以继续用。[智谱免费模型说明](https://docs.bigmodel.cn/cn/guide/models/free/glm-4-flash-250414)
+1. 双击托盘图标，左边选「翻译」，点服务列表下面的「添加」。
+2. 给服务起个容易认的名字，填入服务商提供的 API 地址和模型名称。需要密钥的填上 API 密钥。支持兼容 Chat Completions 的服务，也可以用本机运行的接口。
+3. 可以添加多个服务，用「上移」「下移」排好顺序，点「保存设置」。
 
-**用多个在线翻译服务**。在「翻译」页点「添加」，给服务起个名字，填好 API 地址、模型和密钥。用「上移」「下移」把常用的排在第一位，最后点「保存设置」。下次框选时，SnipText 会从上往下试：第一个服务成功就显示译文；遇到超时、限流或报错，才会把同一段文字交给下一个。删掉某个服务并保存，就会把它从列表移除。
+按列表顺序翻译时，第一个成功的服务会显示译文。遇到超时、限流或不支持的语言，会继续试下一项。「本地英译中」默认排在最后，不能删除。把它上移到第一位，英文就会优先在电脑上翻译。想全程离线，在「翻译模式」选「仅用本地英译中」。
 
-从旧版升级后，原来的翻译服务会排在第一位。服务和顺序保存在 `%LOCALAPPDATA%\SnipText\settings.json`，每个服务的密钥单独保存在 Windows 凭据管理器。更换 API 地址后，需要重新填那项服务的密钥。
-
-**离线翻译**适合只想把英语翻成中文的人，不用申请密钥。
-
-1. 下载[离线英译中包](https://github.com/huanghu996/SnipText/releases/latest/download/offline-en-zh-x64.zip)。
-2. 把压缩包里的 **offline** 文件夹放到 **SnipText.exe** 旁边。如果按默认位置安装，可以把 `%LOCALAPPDATA%\Programs\SnipText` 粘贴到文件资源管理器的地址栏，按回车打开。
-3. 打开设置，在左边选「翻译」，把「翻译模式」改成「离线 · 英语译简中」，点「保存设置」。按 **Alt + Q** 框一段英文，断网也能看译文。
+在线翻译只发送框里识别出的文字，图片留在本机。升级后会保留已有服务和顺序。服务列表记在 `%LOCALAPPDATA%\SnipText\settings.json`，每个服务的密钥单独保存在 Windows 凭据管理器。更换 API 地址后，需要重新填那项服务的密钥。
 
 ## 常用设置
 
@@ -45,6 +41,14 @@
 
 平时只有托盘小程序在等快捷键。第一次检查或识别组件变化时，会用一张内置小图试读，读完就退出。平常提取文字和离线翻译也都是用完就释放模型。两块屏幕的缩放比例可以不同，拖动鼠标时也能跨屏。HDR 屏幕上的截图会转成适合普通文档和聊天框的图片。
 
+## 换电脑时怎么带走配置
+
+在旧电脑先保存设置，再打开「配置迁移」，填写迁移密码，点「导出配置」。生成的 `.snipconfig` 会把快捷键、截图目录、翻译顺序和已保存的 API 密钥一起加密。
+
+在新电脑打开「配置迁移」，输入同一个密码，点「导入配置」并选中备份。可以切换分类检查，最后点「保存设置」才会生效。原截图目录在新电脑上找不到时，会改用新电脑的「下载」文件夹。
+
+设置最后的「关于我们」里可以查看开源组件和第三方许可，也可以访问作者主页，看看其他项目。[作者的 GitHub](https://github.com/huanghu996)
+
 <details>
 <summary>从源码编译，或发布新版本</summary>
 
@@ -55,12 +59,13 @@ cargo test --locked --release
 cargo build --locked --release
 .\scripts\prepare-ocr.ps1
 .\scripts\package-ocr.ps1
+.\scripts\prepare-offline.ps1
 Copy-Item target\release\sniptext.exe dist\SnipText.exe -Force
 .\scripts\collect-notices.ps1
 .\scripts\build-installer.ps1
 ```
 
-安装包会生成在 `dist/SnipText-Setup-x64.exe`。如果还要制作离线翻译包，安装 Python 3 后运行 `scripts/prepare-offline.ps1`。显示器实机测试用 `cargo test --release live_fp16_monitor -- --ignored --nocapture`，更新与回滚测试用 `scripts/test-update-helper.ps1`。
+安装包会生成在 `dist/SnipText-Setup-x64.exe`。制作离线翻译包需要 Python 3，脚本为 `scripts/prepare-offline.ps1`。显示器实机测试用 `cargo test --release live_fp16_monitor -- --ignored --nocapture`，更新与回滚测试用 `scripts/test-update-helper.ps1`。
 
 发布前更新 Cargo.toml 中的版本号并提交对应的 Cargo.lock。创建同版本 GitHub 正式发行版，把主程序另存为 `SnipText-windows-x64.exe`，和安装包、离线翻译包一起上传。已安装的程序会下载这个单独的 exe 来更新。文字识别修复包叫 `SnipText-ocr-x64.zip`，发布位置、大小和 SHA-256 固定在 `src/ocr_download.rs` 中。更换它时要一起更新这三项。
 

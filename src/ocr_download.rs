@@ -59,7 +59,7 @@ struct Working {
 }
 
 impl Working {
-    fn new(cache: &Path) -> io::Result<Self> {
+    fn new(cache: &Path, final_prefix: &str) -> io::Result<Self> {
         fs::create_dir_all(cache)?;
         let cache = cache.canonicalize()?;
         clean_interrupted(&cache);
@@ -68,7 +68,7 @@ impl Working {
         fs::create_dir(&dir)?;
         let mut work = Working {
             dir,
-            final_path: cache.join(format!("ocr-v0.1.1-{id}")),
+            final_path: cache.join(format!("{final_prefix}-{id}")),
             lease: None,
         };
         work.lease = Some(
@@ -86,7 +86,7 @@ impl Drop for Working {
     fn drop(&mut self) {
         drop(self.lease.take());
         // Only this newly created private workspace is disposable. Published
-        // directories, even an older copy, belong to the OCR manager.
+        // directories, even an older copy, belong to the component manager.
         let _ = fs::remove_dir_all(&self.dir);
     }
 }
@@ -135,22 +135,61 @@ fn clean_interrupted(cache: &Path) {
     }
 }
 
-pub(crate) fn restore(cache_root: &Path) -> Result<PathBuf, String> {
-    let work = Working::new(cache_root).map_err(|e| format!("创建 OCR 修复缓存失败：{e}"))?;
-    let archive = work.dir.join("download.zip");
-    download(&archive)?;
-    install(&work, &archive, ARCHIVE_BYTES, SHA256, FILES)
+pub(crate) struct Archive<'a> {
+    pub source: &'a str,
+    pub bytes: u64,
+    pub sha: &'a str,
+    pub prefix: &'a str,
+    pub compression: CompressionMethod,
+    pub files: &'a [(&'a str, u64)],
 }
 
-fn get(agent: &ureq::Agent, offset: u64, deadline: Instant) -> Result<ureq::Response, String> {
-    let mut url = Url::parse(SOURCE).unwrap();
+impl Archive<'_> {
+    pub fn restore(&self, cache: &Path, final_prefix: &str) -> Result<PathBuf, String> {
+        let work =
+            Working::new(cache, final_prefix).map_err(|e| format!("创建组件缓存失败：{e}"))?;
+        let archive = work.dir.join("download.zip");
+        download(&archive, self.source, self.bytes)?;
+        self.install(&work, &archive)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn install_test_archive(
+        &self,
+        cache: &Path,
+        file: &Path,
+    ) -> Result<PathBuf, String> {
+        let work = Working::new(cache, "test").map_err(|e| e.to_string())?;
+        self.install(&work, file)
+    }
+}
+
+pub(crate) fn restore(cache_root: &Path) -> Result<PathBuf, String> {
+    Archive {
+        source: SOURCE,
+        bytes: ARCHIVE_BYTES,
+        sha: SHA256,
+        prefix: "",
+        compression: CompressionMethod::Stored,
+        files: FILES,
+    }
+    .restore(cache_root, "ocr-v0.1.1")
+}
+
+fn get(
+    agent: &ureq::Agent,
+    source: &str,
+    offset: u64,
+    deadline: Instant,
+) -> Result<ureq::Response, String> {
+    let mut url = Url::parse(source).map_err(|_| "组件下载地址无效。")?;
     for _ in 0..6 {
         if !crate::update::trusted_download(&url) {
-            return Err("OCR 下载跳转到未受信任的站点。".into());
+            return Err("组件下载跳转到未受信任的站点。".into());
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return Err("OCR 下载超时。".into());
+            return Err("组件下载超时。".into());
         }
         let mut request = agent
             .get(url.as_str())
@@ -162,10 +201,10 @@ fn get(agent: &ureq::Agent, offset: u64, deadline: Instant) -> Result<ureq::Resp
         }
         let response = request.call().map_err(|error| match error {
             ureq::Error::Status(status, _) => {
-                format!("GitHub 下载 OCR 资源失败（HTTP {status}）。")
+                format!("GitHub 下载组件资源失败（HTTP {status}）。")
             }
             ureq::Error::Transport(error) => {
-                format!("连接 GitHub OCR 下载服务失败（{:?}）。", error.kind())
+                format!("连接 GitHub 组件下载服务失败（{:?}）。", error.kind())
             }
         })?;
         match response.status() {
@@ -175,13 +214,13 @@ fn get(agent: &ureq::Agent, offset: u64, deadline: Instant) -> Result<ureq::Resp
                     .join(response.header("Location").ok_or("GitHub 跳转缺少地址。")?)
                     .map_err(|_| "GitHub 下载跳转地址无效。")?;
             }
-            status => return Err(format!("OCR 下载状态异常（HTTP {status}）。")),
+            status => return Err(format!("组件下载状态异常（HTTP {status}）。")),
         }
     }
-    Err("OCR 下载跳转次数过多。".into())
+    Err("组件下载跳转次数过多。".into())
 }
 
-fn download(path: &Path) -> Result<(), String> {
+fn download(path: &Path, source: &str, archive_bytes: u64) -> Result<(), String> {
     let agent = ureq::AgentBuilder::new()
         .user_agent(concat!("SnipText/", env!("CARGO_PKG_VERSION")))
         .timeout_connect(Duration::from_secs(10))
@@ -191,7 +230,7 @@ fn download(path: &Path) -> Result<(), String> {
         .create_new(true)
         .write(true)
         .open(path)
-        .map_err(|e| format!("无法写入 OCR 下载缓存：{e}"))?;
+        .map_err(|e| format!("无法写入组件下载缓存：{e}"))?;
     let deadline = Instant::now() + Duration::from_secs(300);
     let mut last_error = String::new();
     for attempt in 0..3 {
@@ -199,15 +238,15 @@ fn download(path: &Path) -> Result<(), String> {
             std::thread::sleep(Duration::from_millis(400 * attempt));
         }
         let offset = file.stream_position().map_err(|e| e.to_string())?;
-        if offset == ARCHIVE_BYTES {
+        if offset == archive_bytes {
             return file
                 .sync_all()
-                .map_err(|e| format!("保存 OCR 资源失败：{e}"));
+                .map_err(|e| format!("保存组件资源失败：{e}"));
         }
-        if offset > ARCHIVE_BYTES {
-            return Err("OCR 下载体积超过固定发行包。".into());
+        if offset > archive_bytes {
+            return Err("组件下载体积超过固定发行包。".into());
         }
-        let response = match get(&agent, offset, deadline) {
+        let response = match get(&agent, source, offset, deadline) {
             Ok(response) => response,
             Err(error) => {
                 last_error = error;
@@ -215,89 +254,90 @@ fn download(path: &Path) -> Result<(), String> {
             }
         };
         let expected = if response.status() == 206 {
-            let range = format!("bytes {offset}-{}/{}", ARCHIVE_BYTES - 1, ARCHIVE_BYTES);
+            let range = format!("bytes {offset}-{}/{}", archive_bytes - 1, archive_bytes);
             if response.header("Content-Range") != Some(range.as_str()) {
-                return Err("OCR 下载分段与预期不符。".into());
+                return Err("组件下载分段与预期不符。".into());
             }
-            ARCHIVE_BYTES - offset
+            archive_bytes - offset
         } else {
             // A proxy may ignore Range. Start that successful full body at zero.
             file.set_len(0)
                 .and_then(|_| file.rewind())
                 .map_err(|e| e.to_string())?;
-            ARCHIVE_BYTES
+            archive_bytes
         };
         let mut input = response.into_reader().take(expected + 1);
         match io::copy(&mut input, &mut file) {
             Ok(n) if n == expected => {
                 file.sync_all()
-                    .map_err(|e| format!("保存 OCR 资源失败：{e}"))?;
+                    .map_err(|e| format!("保存组件资源失败：{e}"))?;
                 return Ok(());
             }
-            Ok(n) if n > expected => return Err("OCR 下载体积超过固定发行包。".into()),
-            Ok(_) => last_error = "OCR 资源下载中断。".into(),
-            Err(error) => last_error = format!("传输 OCR 资源失败：{error}"),
+            Ok(n) if n > expected => return Err("组件下载体积超过固定发行包。".into()),
+            Ok(_) => last_error = "组件资源下载中断。".into(),
+            Err(error) => last_error = format!("传输组件资源失败：{error}"),
         }
     }
     Err(last_error)
 }
 
-fn install(
-    work: &Working,
-    archive: &Path,
-    size: u64,
-    sha: &str,
-    files: &[(&str, u64)],
-) -> Result<PathBuf, String> {
-    let mut file = File::open(archive).map_err(|e| e.to_string())?;
-    if file.metadata().map_err(|e| e.to_string())?.len() != size {
-        return Err("OCR 资源包大小不匹配。".into());
-    }
-    let mut hash = Sha256::new();
-    io::copy(&mut file, &mut hash).map_err(|e| e.to_string())?;
-    if format!("{:x}", hash.finalize()) != sha {
-        return Err("OCR 资源包 SHA-256 完整性校验失败。".into());
-    }
-    file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
-    let mut zip = ZipArchive::new(file).map_err(|e| format!("OCR 资源包格式无效：{e}"))?;
-    if zip.len() != files.len() {
-        return Err("OCR 资源包文件清单不匹配。".into());
-    }
-    let unpacked = work.dir.join("files");
-    fs::create_dir(&unpacked).map_err(|e| e.to_string())?;
-    let mut seen = HashSet::new();
-    for i in 0..zip.len() {
-        let mut member = zip.by_index(i).map_err(|e| e.to_string())?;
-        // Never derive an output path from the archive. Only the compiled-in
-        // relative path is joined. Exact sizes also bound actual output bytes.
-        let &(name, bytes) = files
-            .iter()
-            .find(|(name, _)| name.as_bytes() == member.name_raw())
-            .ok_or("OCR 资源包含意外文件或路径。")?;
-        if !seen.insert(name)
-            || member.size() != bytes
-            || member.compression() != CompressionMethod::Stored
-            || member
-                .unix_mode()
-                .is_some_and(|mode| mode & 0o170000 != 0o100000)
-        {
-            return Err(format!("OCR 文件属性或大小异常：{name}"));
+impl Archive<'_> {
+    fn install(&self, work: &Working, archive: &Path) -> Result<PathBuf, String> {
+        let mut file = File::open(archive).map_err(|e| e.to_string())?;
+        if file.metadata().map_err(|e| e.to_string())?.len() != self.bytes {
+            return Err("组件资源包大小不匹配。".into());
         }
-        let output = unpacked.join(name);
-        fs::create_dir_all(output.parent().unwrap()).map_err(|e| e.to_string())?;
-        let mut writer = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(output)
-            .map_err(|e| e.to_string())?;
-        let copied =
-            io::copy(&mut (&mut member).take(bytes + 1), &mut writer).map_err(|e| e.to_string())?;
-        if copied != bytes {
-            return Err(format!("OCR 文件大小不符：{name}"));
+        let mut hash = Sha256::new();
+        io::copy(&mut file, &mut hash).map_err(|e| e.to_string())?;
+        if format!("{:x}", hash.finalize()) != self.sha {
+            return Err("组件资源包 SHA-256 完整性校验失败。".into());
         }
+        file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+        let mut zip = ZipArchive::new(file).map_err(|e| format!("组件资源包格式无效：{e}"))?;
+        if zip.len() != self.files.len() {
+            return Err("组件资源包文件清单不匹配。".into());
+        }
+        let unpacked = work.dir.join("files");
+        fs::create_dir(&unpacked).map_err(|e| e.to_string())?;
+        let mut seen = HashSet::new();
+        for i in 0..zip.len() {
+            let mut member = zip.by_index(i).map_err(|e| e.to_string())?;
+            // Never derive an output path from the archive. Only the compiled-in
+            // relative path is joined. Exact sizes also bound actual output bytes.
+            let path_in_archive = member
+                .name_raw()
+                .strip_prefix(self.prefix.as_bytes())
+                .ok_or("组件包的目录结构不正确。")?;
+            let &(name, bytes) = self
+                .files
+                .iter()
+                .find(|(name, _)| name.as_bytes() == path_in_archive)
+                .ok_or("组件资源包含意外文件或路径。")?;
+            if !seen.insert(name)
+                || member.size() != bytes
+                || member.compression() != self.compression
+                || member
+                    .unix_mode()
+                    .is_some_and(|mode| mode & 0o170000 != 0o100000)
+            {
+                return Err(format!("组件文件属性或大小异常：{name}"));
+            }
+            let output = unpacked.join(name);
+            fs::create_dir_all(output.parent().unwrap()).map_err(|e| e.to_string())?;
+            let mut writer = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(output)
+                .map_err(|e| e.to_string())?;
+            let copied = io::copy(&mut (&mut member).take(bytes + 1), &mut writer)
+                .map_err(|e| e.to_string())?;
+            if copied != bytes {
+                return Err(format!("组件文件大小不符：{name}"));
+            }
+        }
+        fs::rename(&unpacked, &work.final_path).map_err(|e| format!("发布组件缓存失败：{e}"))?;
+        Ok(work.final_path.clone())
     }
-    fs::rename(&unpacked, &work.final_path).map_err(|e| format!("发布 OCR 缓存失败：{e}"))?;
-    Ok(work.final_path.clone())
 }
 
 #[cfg(test)]
@@ -305,6 +345,24 @@ mod tests {
     use super::*;
     use std::io::Write;
     use zip::{write::SimpleFileOptions, ZipWriter};
+
+    fn install(
+        work: &Working,
+        archive: &Path,
+        bytes: u64,
+        sha: &str,
+        files: &[(&str, u64)],
+    ) -> Result<PathBuf, String> {
+        Archive {
+            source: SOURCE,
+            bytes,
+            sha,
+            prefix: "",
+            compression: CompressionMethod::Stored,
+            files,
+        }
+        .install(work, archive)
+    }
 
     const FIXTURE: &[(&str, u64)] = &[("RapidOCR-json.exe", 4), ("models/test.onnx", 3)];
     struct TestCache(PathBuf);
@@ -343,7 +401,7 @@ mod tests {
         let cache = TestCache::new();
         let mut installed = Vec::new();
         for _ in 0..2 {
-            let work = Working::new(&cache.0).unwrap();
+            let work = Working::new(&cache.0, "ocr-test").unwrap();
             let (fixture_path, size, digest) = fixture(&work, FIXTURE[1].0, b"ocr");
             let path = install(&work, &fixture_path, size, &digest, FIXTURE).unwrap();
             assert_eq!(fs::read(path.join(FIXTURE[1].0)).unwrap(), b"ocr");
@@ -358,7 +416,7 @@ mod tests {
     #[test]
     fn rejects_wrong_digest_and_leaves_no_cache_directory() {
         let cache = TestCache::new();
-        let work = Working::new(&cache.0).unwrap();
+        let work = Working::new(&cache.0, "ocr-test").unwrap();
         let (fixture_path, size, _) = fixture(&work, FIXTURE[1].0, b"ocr");
         let error = install(&work, &fixture_path, size, SHA256, FIXTURE).unwrap_err();
         assert!(error.contains("SHA-256"));
@@ -374,7 +432,7 @@ mod tests {
             ("../escaped", &b"ocr"[..]),
             (FIXTURE[1].0, &b"oversize"[..]),
         ] {
-            let work = Working::new(&cache.0).unwrap();
+            let work = Working::new(&cache.0, "ocr-test").unwrap();
             let (fixture_path, size, digest) = fixture(&work, name, content);
             assert!(install(&work, &fixture_path, size, &digest, FIXTURE).is_err());
             assert!(!work.dir.join("escaped").exists());
@@ -386,14 +444,14 @@ mod tests {
     #[test]
     fn cleans_abandoned_staging_and_keeps_live_or_unrelated_directories() {
         let cache = TestCache::new();
-        let work = Working::new(&cache.0).unwrap();
+        let work = Working::new(&cache.0, "ocr-test").unwrap();
         let abandoned = cache.0.join(".repair-ab-ba-1.working");
         let unrelated = cache.0.join(".repair-user.working");
         for dir in [&abandoned, &unrelated] {
             fs::create_dir(dir).unwrap();
             fs::write(dir.join("lease"), b"").unwrap();
         }
-        let _next = Working::new(&cache.0).unwrap();
+        let _next = Working::new(&cache.0, "ocr-test").unwrap();
         assert!(!abandoned.exists());
         assert!(unrelated.is_dir());
         assert!(work.dir.is_dir());
@@ -403,7 +461,7 @@ mod tests {
     #[ignore = "requires the prepared 85 MB release asset in dist"]
     fn verifies_and_extracts_real_release_zip() {
         let cache = TestCache::new();
-        let work = Working::new(&cache.0).unwrap();
+        let work = Working::new(&cache.0, "ocr-test").unwrap();
         let archive = Path::new(env!("CARGO_MANIFEST_DIR")).join("dist/SnipText-ocr-x64.zip");
         let engine = install(&work, &archive, ARCHIVE_BYTES, SHA256, FILES).unwrap();
         for (relative, bytes) in FILES {

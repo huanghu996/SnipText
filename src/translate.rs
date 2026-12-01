@@ -1,4 +1,4 @@
-use crate::config::OnlineService;
+use crate::config::{Config, OnlineService};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::path::Path;
@@ -38,26 +38,39 @@ fn completions_url(base: &str) -> Result<Url, String> {
 const ONLINE_TIMEOUT: Duration = Duration::from_secs(60);
 const CANCELLED: &str = "翻译已取消。";
 
-pub fn online_with_fallback(
+pub fn translate_selection(
     text: &str,
-    services: &[OnlineService],
+    cfg: &Config,
     cancelled: &AtomicBool,
 ) -> Result<String, String> {
-    translate_in_order(
+    translate_with(
         text,
-        services,
+        cfg,
         cancelled,
-        ONLINE_TIMEOUT,
-        crate::config::read_service_key,
+        |service| {
+            request_service(
+                text,
+                service,
+                cancelled,
+                ONLINE_TIMEOUT,
+                crate::config::read_service_key,
+            )
+        },
+        || offline(text, cancelled),
     )
 }
 
-fn translate_in_order(
+enum Engine<'a> {
+    Online(&'a OnlineService),
+    Local,
+}
+
+fn translate_with(
     text: &str,
-    services: &[OnlineService],
+    cfg: &Config,
     cancelled: &AtomicBool,
-    timeout: Duration,
-    mut read_key: impl FnMut(&OnlineService) -> Result<String, String>,
+    mut online: impl FnMut(&OnlineService) -> Result<String, String>,
+    local: impl Fn() -> Result<String, String>,
 ) -> Result<String, String> {
     if cancelled.load(Ordering::Acquire) {
         return Err(CANCELLED.into());
@@ -65,24 +78,28 @@ fn translate_in_order(
     if text.trim().is_empty() {
         return Err("没有可翻译的文字。".into());
     }
-    if services.is_empty() {
-        return Err("请在设置的“翻译”页添加在线翻译服务。".into());
-    }
+    let services = if cfg.offline {
+        &[][..]
+    } else {
+        cfg.online_services.as_slice()
+    };
+    let (before, after) = services.split_at(cfg.local_position().min(services.len()));
+    let engines = before
+        .iter()
+        .map(Engine::Online)
+        .chain(std::iter::once(Engine::Local))
+        .chain(after.iter().map(Engine::Online));
     let mut failures = Vec::new();
-    for (index, service) in services.iter().enumerate() {
+    for (index, engine) in engines.enumerate() {
         if cancelled.load(Ordering::Acquire) {
             return Err(CANCELLED.into());
         }
-        let result = match read_key(service) {
-            Ok(key) => online_request(
-                text,
-                &service.base,
-                &service.model,
-                &key,
-                timeout,
-                cancelled,
-            ),
-            Err(_) => Err("无法读取此服务的 Windows 凭据。".into()),
+        let result = match engine {
+            Engine::Online(service) => online(service),
+            Engine::Local if supports_offline(&cfg.language, text) => local(),
+            Engine::Local => {
+                Err("本地模型仅支持英文译为简体中文。请使用支持原文语言的在线服务。".into())
+            }
         };
         if cancelled.load(Ordering::Acquire) {
             return Err(CANCELLED.into());
@@ -90,26 +107,46 @@ fn translate_in_order(
         match result {
             Ok(translation) => return Ok(translation),
             Err(reason) => {
-                let name: String = service
-                    .name
-                    .trim()
-                    .chars()
-                    .filter(|c| !c.is_control())
-                    .take(80)
-                    .collect();
-                let name = if name.is_empty() {
-                    format!("服务 {}", index + 1)
-                } else {
-                    name
+                let name = match engine {
+                    Engine::Local => "本地英译中".to_owned(),
+                    Engine::Online(service) => {
+                        let name: String = service
+                            .name
+                            .trim()
+                            .chars()
+                            .filter(|c| !c.is_control())
+                            .take(80)
+                            .collect();
+                        if name.is_empty() {
+                            format!("服务 {}", index + 1)
+                        } else {
+                            name
+                        }
+                    }
                 };
                 failures.push(format!("{name}：{reason}"));
             }
         }
     }
-    Err(format!(
-        "所有在线翻译服务均未完成请求。\n{}",
-        failures.join("\n")
-    ))
+    Err(failures.join("\n"))
+}
+
+fn request_service(
+    text: &str,
+    service: &OnlineService,
+    cancelled: &AtomicBool,
+    timeout: Duration,
+    read_key: impl FnOnce(&OnlineService) -> Result<String, String>,
+) -> Result<String, String> {
+    let key = read_key(service).map_err(|_| "无法读取此服务的 Windows 凭据。")?;
+    online_request(
+        text,
+        &service.base,
+        &service.model,
+        &key,
+        timeout,
+        cancelled,
+    )
 }
 
 #[cfg(test)]
@@ -140,15 +177,6 @@ fn online_request(
     }
     let url = completions_url(base)?;
     let key = key.trim();
-    if key.is_empty()
-        && url.scheme() == "https"
-        && url.host_str() == Some("open.bigmodel.cn")
-        && url.port_or_known_default() == Some(443)
-    {
-        return Err(
-            "请在设置中点击“获取智谱密钥”，填入自己的智谱 API Key，保存后再次框选。".into(),
-        );
-    }
     let agent = ureq::AgentBuilder::new()
         .timeout(timeout)
         .timeout_connect(Duration::from_secs(8))
@@ -212,7 +240,7 @@ fn online_request(
 fn status_message(status: u16) -> String {
     let hint = match status {
         300..=399 => "服务返回了重定向，请直接填写最终接口地址。",
-        401 | 403 => "请检查密钥和模型访问权限。",
+        401 | 403 => "请核对这项服务的 API 地址、密钥和模型访问权限。",
         404 => "请检查接口地址和模型名称。",
         429 => "请求过于频繁或额度已用完。",
         500..=599 => "服务暂时不可用，请稍后再次框选。",
@@ -221,9 +249,9 @@ fn status_message(status: u16) -> String {
     format!("在线翻译失败（HTTP {status}）。{hint}")
 }
 
-pub(crate) fn supports_offline(language: &str, source: &str) -> bool {
-    if language != "zh-Hans" {
-        return language == "en";
+fn supports_offline(language: &str, source: &str) -> bool {
+    if !matches!(language, "en" | "zh-Hans") {
+        return false;
     }
 
     // The default bilingual OCR can return either script in the same crop.
@@ -236,6 +264,9 @@ pub(crate) fn supports_offline(language: &str, source: &str) -> bool {
     });
     if other_script {
         return false;
+    }
+    if language == "en" {
+        return true;
     }
     source.split_whitespace().any(|token| {
         let word = token.trim_matches(|c| {
@@ -269,12 +300,12 @@ pub(crate) fn supports_offline(language: &str, source: &str) -> bool {
     })
 }
 
-pub fn offline(text: &str) -> Result<String, String> {
-    let exe = std::env::current_exe().map_err(|_| "无法定位程序目录。")?;
-    run_offline(
-        text,
-        &exe.parent().ok_or("无法定位程序目录。")?.join("offline"),
-    )
+fn offline(text: &str, cancelled: &AtomicBool) -> Result<String, String> {
+    let directory = crate::offline_bundle::directory()?;
+    if cancelled.load(Ordering::Acquire) {
+        return Err(CANCELLED.into());
+    }
+    run_offline(text, &directory)
 }
 
 fn run_offline(text: &str, dir: &Path) -> Result<String, String> {
@@ -385,7 +416,8 @@ mod tests {
         ] {
             assert!(!supports_offline("zh-Hans", source), "{source}");
         }
-        assert!(supports_offline("en", "手动选择英语"));
+        assert!(supports_offline("en", "C:\\notes\\example.txt"));
+        assert!(!supports_offline("en", "手动选择英语"));
         assert!(!supports_offline("ja", "Save"));
         assert!(!supports_offline("zh-Hant", "Hello"));
     }
@@ -395,19 +427,140 @@ mod tests {
     use std::thread;
     use std::time::Instant;
 
-    const FLASH: &str = "glm-4-flash-250414";
+    const FIXTURE_MODEL: &str = "fixture-translator";
 
     #[test]
-    fn zhipu_resolves_to_public_endpoint_and_prompts_for_personal_key() {
-        let base = "https://open.bigmodel.cn/api/paas/v4/";
-        assert_eq!(
-            completions_url(base).unwrap().as_str(),
-            "https://open.bigmodel.cn/api/paas/v4/chat/completions"
+    fn tries_local_at_its_saved_position_and_stops_at_the_first_success() {
+        use std::cell::RefCell;
+        let mut cfg = Config::default();
+        cfg.online_services = ["one", "two"]
+            .map(|id| service(id, "http://localhost"))
+            .to_vec();
+        let cancelled = AtomicBool::new(false);
+        for (position, only_local, source, winner, expected) in [
+            (None, false, "Hello", "local", vec!["one", "two", "local"]),
+            (Some(0), false, "Hello", "local", vec!["local"]),
+            (Some(1), false, "Hello", "local", vec!["one", "local"]),
+            (Some(1), false, "Hello", "two", vec!["one", "local", "two"]),
+            (None, false, "Hello", "one", vec!["one"]),
+            (Some(0), false, "こんにちは", "two", vec!["one", "two"]),
+            (Some(1), true, "Hello", "local", vec!["local"]),
+        ] {
+            cfg.offline = only_local;
+            cfg.local_translation_position = position;
+            let attempts = RefCell::new(Vec::new());
+            let attempt = |name: &str| {
+                attempts.borrow_mut().push(name.to_owned());
+                if name == winner {
+                    Ok("译文".into())
+                } else {
+                    Err("失败详情".into())
+                }
+            };
+            let result = translate_with(
+                source,
+                &cfg,
+                &cancelled,
+                |s| attempt(&s.id),
+                || attempt("local"),
+            );
+            assert_eq!(result.unwrap(), "译文");
+            assert_eq!(*attempts.borrow(), expected);
+        }
+        cfg.offline = false;
+        cfg.local_translation_position = Some(1);
+        let error = translate_with(
+            "こんにちは",
+            &cfg,
+            &cancelled,
+            |_| Err("HTTP 429".into()),
+            || panic!("incompatible local engine was started"),
+        )
+        .unwrap_err();
+        assert!(error.contains("HTTP 429") && error.contains("仅支持英文"));
+        assert!(
+            error.find("one") < error.find("本地英译中")
+                && error.find("本地英译中") < error.find("two")
         );
-        let error = online("Hello", base, FLASH, " ").unwrap_err();
-        assert!(error.contains("自己的智谱 API Key"));
-        assert!(error.contains("获取智谱密钥"));
-        assert!(error.contains("保存后再次框选"));
+        cfg.online_services.clear();
+        assert_eq!(
+            translate_with(
+                "Hello",
+                &cfg,
+                &cancelled,
+                |_| panic!("no online services"),
+                || Ok("本地译文".into())
+            )
+            .unwrap(),
+            "本地译文"
+        );
+    }
+
+    #[test]
+    fn cancellation_while_online_or_local_never_starts_a_following_engine() {
+        let mut cfg = Config::default();
+        cfg.online_services = vec![service("fixture", "http://localhost")];
+        let cancelled = AtomicBool::new(false);
+        let cancel = || -> Result<String, String> {
+            cancelled.store(true, Ordering::Release);
+            Err("已停止".into())
+        };
+        let unexpected = || -> Result<String, String> { panic!("cancelled attempt") };
+        assert_eq!(
+            translate_with("Hello", &cfg, &cancelled, |_| cancel(), unexpected).unwrap_err(),
+            CANCELLED
+        );
+        assert_eq!(
+            translate_with("Hello", &cfg, &cancelled, |_| unexpected(), unexpected).unwrap_err(),
+            CANCELLED
+        );
+        cancelled.store(false, Ordering::Release);
+        cfg.local_translation_position = Some(0);
+        assert_eq!(
+            translate_with("Hello", &cfg, &cancelled, |_| unexpected(), cancel).unwrap_err(),
+            CANCELLED
+        );
+    }
+
+    fn translate_in_order(
+        text: &str,
+        services: &[OnlineService],
+        cancelled: &AtomicBool,
+        timeout: Duration,
+        mut read_key: impl FnMut(&OnlineService) -> Result<String, String>,
+    ) -> Result<String, String> {
+        let cfg = Config {
+            online_services: services.to_vec(),
+            ..Config::default()
+        };
+        translate_with(
+            text,
+            &cfg,
+            cancelled,
+            |s| request_service(text, s, cancelled, timeout, &mut read_key),
+            || Err("本地组件未安装".into()),
+        )
+    }
+
+    #[test]
+    fn permits_anonymous_services_and_explains_authentication_errors() {
+        let base = mock(
+            "200 OK",
+            r#"{"choices":[{"message":{"content":"匿名译文"}}]}"#,
+            false,
+        );
+        assert_eq!(
+            online("Hello! 日本語", &base, FIXTURE_MODEL, " ").unwrap(),
+            "匿名译文"
+        );
+        for status in ["401 Unauthorized", "403 Forbidden"] {
+            let base = mock(status, "upstream-internal-detail", false);
+            let error = online("Hello! 日本語", &base, FIXTURE_MODEL, "").unwrap_err();
+            for hint in [&status[..3], "API 地址", "密钥", "模型访问权限"] {
+                assert!(error.contains(hint));
+            }
+            assert!(!error.contains("upstream-internal-detail"));
+        }
     }
 
     #[test]
@@ -463,12 +616,12 @@ mod tests {
 
     fn mock(status: &str, body: &str, auth: bool) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = format!("http://{}/api/paas/v4", listener.local_addr().unwrap());
+        let address = format!("http://{}/v1", listener.local_addr().unwrap());
         let response = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
             let (first, bearer, data) = read_request(&socket);
-            assert!(first.starts_with("POST /api/paas/v4/chat/completions "));
+            assert!(first.starts_with("POST /v1/chat/completions "));
             assert_eq!(bearer.as_deref(), auth.then_some("Bearer fixture-key"));
             assert_eq!(data.as_object().unwrap().len(), 3);
             assert_eq!(data["stream"], false);
@@ -477,7 +630,7 @@ mod tests {
                 data["messages"][1],
                 json!({"role":"user","content":"Hello! 日本語"})
             );
-            assert_eq!(data["model"], FLASH);
+            assert_eq!(data["model"], FIXTURE_MODEL);
             socket.write_all(response.as_bytes()).unwrap();
         });
         address
@@ -669,11 +822,11 @@ mod tests {
             true,
         );
         assert_eq!(
-            online("Hello! 日本語", &base, FLASH, "fixture-key").unwrap(),
+            online("Hello! 日本語", &base, FIXTURE_MODEL, "fixture-key").unwrap(),
             "你好！"
         );
         let base = mock("429 Too Many Requests", "{}", false);
-        assert!(online("Hello! 日本語", &base, FLASH, "")
+        assert!(online("Hello! 日本語", &base, FIXTURE_MODEL, "")
             .unwrap_err()
             .contains("429"));
         let base = mock(
@@ -681,11 +834,11 @@ mod tests {
             r#"{"choices":[{"message":{"content":"partial"},"finish_reason":"length"}]}"#,
             false,
         );
-        assert!(online("Hello! 日本語", &base, FLASH, "")
+        assert!(online("Hello! 日本語", &base, FIXTURE_MODEL, "")
             .unwrap_err()
             .contains("长度上限"));
         let base = mock("302 Found", "{}", false);
-        assert!(online("Hello! 日本語", &base, FLASH, "")
+        assert!(online("Hello! 日本語", &base, FIXTURE_MODEL, "")
             .unwrap_err()
             .contains("302"));
     }

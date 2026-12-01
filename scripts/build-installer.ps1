@@ -20,6 +20,23 @@ foreach ($name in @('SnipText.exe','THIRD-PARTY-NOTICES.txt','ocr/RapidOCR-json.
     }
 }
 
+$offline = Join-Path $dist 'offline'
+if (!(Test-Path -LiteralPath $offline -PathType Container)) {
+    throw 'The installer needs the offline model. Run scripts/prepare-offline.ps1 first.'
+}
+$entries = @(Get-Content -LiteralPath (Join-Path $project 'offline/files.sha256') -Encoding UTF8)
+$members = @(Get-ChildItem -LiteralPath $offline -Recurse -Force -File)
+if ($members.Count -ne $entries.Count) {
+    throw 'Unexpected offline files. Use the clean offline folder from the release package.'
+}
+foreach ($entry in $entries) {
+    $digest, $bytes, $name = $entry -split "`t"
+    $file = Get-Item -LiteralPath (Join-Path $offline $name) -ErrorAction Stop
+    if ($file.Length -ne [long]$bytes -or (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne $digest) {
+        throw "Offline package file differs from the release manifest: $name"
+    }
+}
+
 if (!$IsccPath) {
     $onPath = Get-Command ISCC.exe -ErrorAction SilentlyContinue
     $locations = @(

@@ -1,4 +1,4 @@
-use super::{read_credential, save, write_credential, Config, ZHIPU_BASE};
+use super::{read_credential, save, write_credential, Config};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -17,19 +17,15 @@ pub struct OnlineService {
 impl OnlineService {
     pub(super) fn legacy(base: &str, model: &str) -> Self {
         let base = base.trim().trim_end_matches('/');
-        let name = if base == ZHIPU_BASE {
-            "智谱".into()
-        } else {
-            Url::parse(base)
-                .ok()
-                .and_then(|url| url.host_str().map(str::to_owned))
-                .unwrap_or_else(|| "原有翻译服务".into())
-        };
+        let name = Url::parse(base)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .unwrap_or_else(|| "原有翻译服务".into());
         Self {
             id: legacy_id(base),
             name,
             base: base.into(),
-            model: model.into(),
+            model: model.trim().into(),
         }
     }
 
@@ -208,6 +204,7 @@ mod tests {
     fn legacy_migration_binds_the_existing_key_to_only_its_original_profile_and_url() {
         let cfg = decode(br#"{"base":"https://old.example/v1/","model":"original"}"#).unwrap();
         let legacy = &cfg.online_services[0];
+        assert_eq!(legacy.name, "old.example");
         assert_eq!(legacy.model, "original");
         let target = "SnipText/https://old.example/v1";
         assert_eq!(legacy.credential_target(), target);
@@ -236,6 +233,54 @@ mod tests {
         assert_eq!(
             decode(b"{}").unwrap().online_services,
             Config::default().online_services
+        );
+    }
+
+    #[test]
+    fn migration_never_supplies_a_missing_endpoint_or_model() {
+        assert!(Config::default().online_services.is_empty());
+        for source in [
+            r#"{}"#,
+            r#"{"model":"user-model"}"#,
+            r#"{"base":"   ","model":"user-model"}"#,
+        ] {
+            assert!(decode(source.as_bytes())
+                .unwrap()
+                .online_services
+                .is_empty());
+        }
+        for source in [
+            r#"{"base":"https://saved.example/v1"}"#,
+            r#"{"base":"https://saved.example/v1","model":"  "}"#,
+        ] {
+            let list = decode(source.as_bytes()).unwrap().online_services;
+            assert_eq!(list.len(), 1);
+            assert_eq!(list[0].name, "saved.example");
+            assert_eq!(list[0].model, "");
+            assert_eq!(
+                list[0].credential_target(),
+                "SnipText/https://saved.example/v1"
+            );
+        }
+    }
+
+    #[test]
+    fn existing_list_preserves_user_names_and_order_even_with_legacy_fields() {
+        let mut first = profile("1", "https://second.example");
+        let mut second = profile("2", "https://first.example");
+        first.name = "工作备用".into();
+        second.name = "个人服务".into();
+        let expected = vec![first, second];
+        let serialized = serde_json::json!({
+            "base": "https://old.example",
+            "model": "unused",
+            "online_services": expected,
+        });
+        assert_eq!(
+            decode(&serde_json::to_vec(&serialized).unwrap())
+                .unwrap()
+                .online_services,
+            expected
         );
     }
 

@@ -3,7 +3,7 @@ use crate::{
     config::{self, wide, Chord, Config, ACTIONS, LANGUAGES},
     ocr,
     ocr_popup::ResultPopup,
-    save_image, startup, translate, ui, update,
+    save_image, startup, transfer, translate, ui, update,
 };
 use std::{
     collections::HashMap,
@@ -352,31 +352,69 @@ impl App {
             return;
         };
         let cfg = self.cfg.clone();
-        if cfg.offline && !translate::supports_offline(&cfg.language, &source) {
-            popup.set_text("离线翻译支持英语译简中。可以在托盘设置中切换到在线翻译，再次框选。");
-            return;
-        }
-        if !cfg.offline && cfg.online_services.is_empty() {
-            popup.set_text("请在设置的「翻译」页添加一个在线服务，保存后再框选。");
-            return;
-        }
         popup.set_text("正在翻译…");
         let closed = popup.closed_flag();
         self.busy = true;
         thread::spawn(move || {
-            let result = if cfg.offline {
-                translate::offline(&source)
-            } else {
-                translate::online_with_fallback(&source, &cfg.online_services, &closed)
-            };
+            let result = translate::translate_selection(&source, &cfg, &closed);
             send(Event::Translated(token, result));
         });
+    }
+
+    fn migrate_settings(&mut self, command: usize) -> Result<(), String> {
+        let Some(form) = &mut self.settings else {
+            return Ok(());
+        };
+        let password = form.migration_password();
+        if password.is_empty() {
+            return Err("请先填写迁移密码。导入时需要使用导出时的同一个密码。".into());
+        }
+        if command == ui::EXPORT_CONFIG {
+            if let Some(path) = form.choose_export_file()? {
+                transfer::export(&path, &self.cfg, &password)?;
+                ui::set_text(
+                    form.feedback,
+                    "加密备份已保存，包含已保存的设置和翻译服务密钥。",
+                );
+            }
+        } else if let Some(path) = form.choose_import_file()? {
+            let (mut imported, keys) = transfer::import(&path, &password)?;
+            let missing_folder = imported
+                .screenshot_directory
+                .as_ref()
+                .is_some_and(|folder| !folder.is_absolute() || !folder.is_dir());
+            if missing_folder {
+                imported.screenshot_directory = None;
+            }
+            form.stage_import(&imported, &keys);
+            let message = if missing_folder {
+                "已读入备份。原截图目录在本机不可用，已改为「下载」。点「保存设置」生效。"
+            } else {
+                "已读入备份。可以切换分类核对；点「保存设置」会替换本机配置，点「取消」放弃。"
+            };
+            ui::set_text(form.feedback, message);
+        }
+        Ok(())
     }
     fn command(&mut self, id: usize) {
         if self.installing {
             return;
         }
         match id {
+            ui::EXPORT_CONFIG | ui::IMPORT_CONFIG => {
+                if let Err(error) = self.migrate_settings(id) {
+                    if let Some(s) = &self.settings {
+                        ui::set_text(s.feedback, &error);
+                    }
+                }
+            }
+            ui::OPEN_AUTHOR | ui::OPEN_PROJECT | ui::OPEN_LICENSES => {
+                if let Some(s) = &self.settings {
+                    if let Err(error) = s.open_about_link(id) {
+                        ui::set_text(s.feedback, &error);
+                    }
+                }
+            }
             ui::SAVE => {
                 if let Err(e) = self.apply_settings() {
                     if let Some(s) = &self.settings {
@@ -401,7 +439,7 @@ impl App {
                     s.navigation_changed();
                 }
             }
-            ui::APPLY_ZHIPU | ui::GET_ZHIPU_KEY | ui::SERVICE_LIST..=ui::MOVE_SERVICE_DOWN => {
+            ui::SERVICE_LIST..=ui::MOVE_SERVICE_DOWN => {
                 if let Some(s) = &mut self.settings {
                     if let Err(error) = s.service_command(id) {
                         ui::set_text(s.feedback, &error);

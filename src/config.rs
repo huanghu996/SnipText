@@ -12,9 +12,6 @@ pub use services::{
 };
 
 pub const ACTIONS: [&str; 3] = ["截图", "OCR 并复制", "截图翻译"];
-pub const ZHIPU_BASE: &str = "https://open.bigmodel.cn/api/paas/v4";
-pub const ZHIPU_MODEL: &str = "glm-4-flash-250414";
-pub const ZHIPU_KEYS_PAGE: &str = "https://bigmodel.cn/usercenter/proj-mgmt/apikeys";
 pub const LANGUAGES: [(&str, &str); 6] = [
     ("zh-Hans", "中英文（默认）"),
     ("en", "英语专用"),
@@ -33,6 +30,7 @@ pub struct Config {
     pub language: String,
     pub offline: bool,
     pub online_services: Vec<OnlineService>,
+    pub local_translation_position: Option<usize>,
     pub autostart: bool,
     pub auto_update: bool,
     pub update_repo: String,
@@ -46,11 +44,19 @@ impl Default for Config {
             screenshot_directory: None,
             language: "zh-Hans".into(),
             offline: false,
-            online_services: vec![OnlineService::legacy(ZHIPU_BASE, ZHIPU_MODEL)],
+            online_services: Vec::new(),
+            local_translation_position: None,
             autostart: true,
             auto_update: true,
             update_repo: "huanghu996/SnipText".into(),
         }
+    }
+}
+
+impl Config {
+    pub fn local_position(&self) -> usize {
+        let count = self.online_services.len();
+        self.local_translation_position.unwrap_or(count).min(count)
     }
 }
 
@@ -153,7 +159,7 @@ pub fn load() -> Result<Config, String> {
 
 fn decode(bytes: &[u8]) -> serde_json::Result<Config> {
     let fields: serde_json::Value = serde_json::from_slice(bytes)?;
-    let legacy = fields.get("online_services").is_none();
+    let legacy = fields.get("online_services").is_none() && fields.get("base").is_some();
     if legacy {
         #[derive(Deserialize)]
         struct LegacyTranslation {
@@ -162,13 +168,12 @@ fn decode(bytes: &[u8]) -> serde_json::Result<Config> {
         }
         let old: LegacyTranslation = serde_json::from_value(fields.clone())?;
         let mut cfg: Config = serde_json::from_value(fields)?;
-        let base = old.base.as_deref().unwrap_or(ZHIPU_BASE);
-        let model = old.model.as_deref().unwrap_or(ZHIPU_MODEL);
-        cfg.online_services = if base.trim().is_empty() {
-            Vec::new()
-        } else {
-            vec![OnlineService::legacy(base, model)]
-        };
+        if let Some(base) = old.base.filter(|s| !s.trim().is_empty()) {
+            cfg.online_services.push(OnlineService::legacy(
+                &base,
+                old.model.as_deref().unwrap_or_default(),
+            ));
+        }
         return Ok(cfg);
     }
     serde_json::from_value(fields)
@@ -289,8 +294,15 @@ mod tests {
             ("https://example.org/v1", "custom")
         );
         assert_eq!(old.keys[0], "Alt+X");
+        assert_eq!(old.local_position(), old.online_services.len());
+        let mut reordered = old.clone();
+        reordered.local_translation_position = Some(0);
+        let restored = decode(&serde_json::to_vec(&reordered).unwrap()).unwrap();
+        assert_eq!(restored.local_position(), 0);
+        reordered.local_translation_position = Some(usize::MAX);
+        assert_eq!(reordered.local_position(), reordered.online_services.len());
         let mut new = Config::default();
-        assert_eq!(new.online_services[0].model, ZHIPU_MODEL);
+        assert!(new.online_services.is_empty());
         new.toolbar_buttons = [true, false, true, true, false];
         new.screenshot_directory = Some(PathBuf::from(r"D:\项目 截图"));
         let reloaded: Config = serde_json::from_slice(&serde_json::to_vec(&new).unwrap()).unwrap();

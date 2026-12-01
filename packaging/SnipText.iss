@@ -34,6 +34,7 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 Source: "{#DistDirectory}\SnipText.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#DistDirectory}\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#DistDirectory}\ocr\*"; DestDir: "{app}\ocr"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#DistDirectory}\offline\*"; DestDir: "{app}\offline"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{userprograms}\SnipText"; Filename: "{app}\SnipText.exe"; WorkingDir: "{app}"

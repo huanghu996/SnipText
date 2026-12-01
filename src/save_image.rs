@@ -19,8 +19,8 @@ use windows::{
         },
         UI::Shell::{
             Common::COMDLG_FILTERSPEC, FileOpenDialog, FileSaveDialog, IFileDialog, IShellItem,
-            SHCreateItemFromParsingName, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_OVERWRITEPROMPT,
-            FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+            SHCreateItemFromParsingName, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR,
+            FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
         },
     },
 };
@@ -56,6 +56,8 @@ pub fn default_directory() -> Result<PathBuf, String> {
 enum DialogKind {
     Screenshot,
     Folder,
+    ExportConfig,
+    ImportConfig,
 }
 
 struct Apartment;
@@ -68,8 +70,8 @@ impl Drop for Apartment {
 
 unsafe fn file_dialog(kind: DialogKind) -> windows::core::Result<IFileDialog> {
     let class = match kind {
-        DialogKind::Screenshot => &FileSaveDialog,
-        DialogKind::Folder => &FileOpenDialog,
+        DialogKind::Screenshot | DialogKind::ExportConfig => &FileSaveDialog,
+        DialogKind::Folder | DialogKind::ImportConfig => &FileOpenDialog,
     };
     let dialog: IFileDialog = CoCreateInstance(class, None, CLSCTX_INPROC_SERVER)?;
     let options = dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR;
@@ -94,6 +96,21 @@ unsafe fn file_dialog(kind: DialogKind) -> windows::core::Result<IFileDialog> {
             dialog.SetOptions(options | FOS_PICKFOLDERS)?;
             dialog.SetTitle(w!("选择截图保存目录"))?;
         }
+        DialogKind::ExportConfig | DialogKind::ImportConfig => {
+            dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                pszName: w!("SnipText 加密配置备份 (*.snipconfig)"),
+                pszSpec: w!("*.snipconfig"),
+            }])?;
+            dialog.SetDefaultExtension(w!("snipconfig"))?;
+            if matches!(kind, DialogKind::ExportConfig) {
+                dialog.SetOptions(options | FOS_OVERWRITEPROMPT)?;
+                dialog.SetTitle(w!("导出加密配置"))?;
+                dialog.SetFileName(w!("SnipText-配置备份.snipconfig"))?;
+            } else {
+                dialog.SetOptions(options | FOS_FILEMUSTEXIST)?;
+                dialog.SetTitle(w!("导入加密配置"))?;
+            }
+        }
     }
     Ok(dialog)
 }
@@ -106,6 +123,7 @@ fn choose(
     let requested = directory.filter(|p| p.is_absolute() && p.is_dir());
     let folder = match requested {
         Some(p) => Some(p.to_path_buf()),
+        None if matches!(kind, DialogKind::ExportConfig | DialogKind::ImportConfig) => None,
         None => match downloads(KF_FLAG_CREATE) {
             Ok(downloads) => Some(downloads),
             // The picker must remain usable to repair an unavailable Downloads location.
@@ -150,6 +168,14 @@ pub fn choose_path(owner: HWND, directory: Option<&Path>) -> Result<Option<PathB
 
 pub fn choose_directory(owner: HWND, initial: Option<&Path>) -> Result<Option<PathBuf>, String> {
     choose(owner, initial, DialogKind::Folder)
+}
+
+pub fn choose_config_export(owner: HWND) -> Result<Option<PathBuf>, String> {
+    choose(owner, None, DialogKind::ExportConfig)
+}
+
+pub fn choose_config_import(owner: HWND) -> Result<Option<PathBuf>, String> {
+    choose(owner, None, DialogKind::ImportConfig)
 }
 
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -205,6 +231,17 @@ mod tests {
             let picker = file_dialog(DialogKind::Folder).unwrap();
             let picker_flags = FOS_FORCEFILESYSTEM | FOS_PICKFOLDERS;
             assert_eq!(picker.GetOptions().unwrap() & picker_flags, picker_flags);
+            let export = file_dialog(DialogKind::ExportConfig).unwrap();
+            assert_eq!(export.GetOptions().unwrap() & save_flags, save_flags);
+            assert_eq!(
+                take_shell_path(export.GetFileName().unwrap())
+                    .extension()
+                    .unwrap(),
+                "snipconfig"
+            );
+            let import = file_dialog(DialogKind::ImportConfig).unwrap();
+            let import_flags = FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST;
+            assert_eq!(import.GetOptions().unwrap() & import_flags, import_flags);
         }
     }
 

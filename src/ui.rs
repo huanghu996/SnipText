@@ -1,6 +1,6 @@
-use crate::config::{wide, Config, ACTIONS, LANGUAGES, ZHIPU_KEYS_PAGE};
+use crate::config::{wide, Config, ACTIONS, LANGUAGES};
 use crate::save_image;
-use std::{cell::Cell, mem, path::PathBuf, ptr};
+use std::{cell::Cell, collections::HashMap, mem, os::windows::ffi::OsStrExt, path::PathBuf, ptr};
 mod appearance;
 mod services;
 mod surface;
@@ -22,11 +22,14 @@ pub const TRAY_MSG: u32 = WM_APP + 11;
 pub const SHOW_SETTINGS: u32 = WM_APP + 12;
 pub const WAKE: u32 = WM_APP + 13;
 pub const SAVE: usize = 501;
-pub const APPLY_ZHIPU: usize = 510;
-pub const GET_ZHIPU_KEY: usize = 511;
 pub const CHOOSE_SCREENSHOT_DIRECTORY: usize = 512;
 pub const RESET_SCREENSHOT_DIRECTORY: usize = 513;
 pub const SETTINGS_NAVIGATION: usize = 514;
+pub const EXPORT_CONFIG: usize = 520;
+pub const IMPORT_CONFIG: usize = 521;
+pub const OPEN_AUTHOR: usize = 522;
+pub const OPEN_PROJECT: usize = 523;
+pub const OPEN_LICENSES: usize = 524;
 pub const CHECK_UPDATES: usize = 509;
 pub const MENU_SETTINGS: usize = 100;
 pub const MENU_EXIT: usize = 101;
@@ -389,7 +392,7 @@ impl Drop for Form {
         }
     }
 }
-const MODES: [&str; 2] = ["在线 · 多语言译简中", "离线 · 英语译简中"];
+const MODES: [&str; 2] = ["按列表顺序翻译", "仅用本地英译中"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsPage {
@@ -397,10 +400,19 @@ pub enum SettingsPage {
     Ocr,
     Translation,
     Updates,
+    Migration,
+    About,
 }
 
 impl SettingsPage {
-    const ALL: [Self; 4] = [Self::Capture, Self::Ocr, Self::Translation, Self::Updates];
+    const ALL: [Self; 6] = [
+        Self::Capture,
+        Self::Ocr,
+        Self::Translation,
+        Self::Updates,
+        Self::Migration,
+        Self::About,
+    ];
 
     fn title(self) -> &'static str {
         match self {
@@ -408,6 +420,8 @@ impl SettingsPage {
             Self::Ocr => "文字识别",
             Self::Translation => "翻译",
             Self::Updates => "启动与更新",
+            Self::Migration => "配置迁移",
+            Self::About => "关于我们",
         }
     }
 }
@@ -433,9 +447,95 @@ pub struct Settings {
     auto: HWND,
     update_status: HWND,
     check: HWND,
+    migration_password: HWND,
     pub feedback: HWND,
 }
 impl Settings {
+    pub fn migration_password(&self) -> String {
+        get_text(self.migration_password)
+    }
+
+    pub fn choose_export_file(&self) -> Result<Option<PathBuf>, String> {
+        save_image::choose_config_export(self.form.hwnd)
+    }
+
+    pub fn choose_import_file(&self) -> Result<Option<PathBuf>, String> {
+        save_image::choose_config_import(self.form.hwnd)
+    }
+
+    pub fn stage_import(&mut self, cfg: &Config, key_edits: &HashMap<String, String>) {
+        for (field, key) in self.keys.iter().zip(&cfg.keys) {
+            set_text(*field, key);
+        }
+        self.screenshot_directory
+            .clone_from(&cfg.screenshot_directory);
+        self.show_screenshot_directory();
+        let set_checked = |hwnd, enabled: bool| unsafe {
+            SendMessageW(hwnd, BM_SETCHECK, enabled as usize, 0);
+        };
+        for (field, checked) in self.toolbar_buttons.iter().zip(cfg.toolbar_buttons) {
+            set_checked(*field, checked);
+        }
+        let language = LANGUAGES
+            .iter()
+            .position(|(id, _)| *id == cfg.language)
+            .unwrap_or(0);
+        set_sel(self.language, language);
+        set_sel(self.mode, cfg.offline as usize);
+        set_checked(self.startup, cfg.autostart);
+        set_checked(self.auto, cfg.auto_update);
+        set_text(self.repo, &cfg.update_repo);
+        self.services.stage_import(
+            &cfg.online_services,
+            cfg.local_position(),
+            key_edits,
+            &self.form.surface,
+        );
+        if self.page == Some(SettingsPage::Translation) {
+            if let Err(error) = self.services.read_selection(&self.form.surface) {
+                set_text(self.feedback, &error);
+            }
+        }
+    }
+
+    pub fn open_about_link(&self, id: usize) -> Result<(), String> {
+        if self.page != Some(SettingsPage::About) {
+            return Ok(());
+        }
+        let target = match id {
+            OPEN_AUTHOR => wide("https://github.com/huanghu996"),
+            OPEN_PROJECT => wide("https://github.com/huanghu996/SnipText"),
+            OPEN_LICENSES => {
+                let path = std::env::current_exe()
+                    .ok()
+                    .and_then(|exe| exe.parent().map(|dir| dir.join("THIRD-PARTY-NOTICES.txt")))
+                    .filter(|path| path.is_file())
+                    .ok_or(
+                        "找不到第三方许可索引，请在完整安装目录中打开 THIRD-PARTY-NOTICES.txt。",
+                    )?;
+                path.as_os_str().encode_wide().chain(Some(0)).collect()
+            }
+            _ => return Ok(()),
+        };
+        let result = unsafe {
+            ShellExecuteW(
+                self.form.hwnd,
+                wide("open").as_ptr(),
+                target.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if result as isize > 32 {
+            Ok(())
+        } else if id == OPEN_LICENSES {
+            Err("请在安装目录中打开 THIRD-PARTY-NOTICES.txt 查看许可索引。".into())
+        } else {
+            Err("无法打开浏览器，请检查默认浏览器设置。".into())
+        }
+    }
+
     pub fn select_page(&mut self, page: SettingsPage) {
         if self.page == Some(page) {
             return;
@@ -535,30 +635,7 @@ impl Settings {
         if self.page != Some(SettingsPage::Translation) {
             return Ok(());
         }
-        if id == GET_ZHIPU_KEY {
-            self.open_zhipu_keys();
-            return Ok(());
-        }
         self.services.command(id, &self.form.surface)
-    }
-
-    fn open_zhipu_keys(&self) {
-        let opened = unsafe {
-            ShellExecuteW(
-                self.form.hwnd,
-                wide("open").as_ptr(),
-                wide(ZHIPU_KEYS_PAGE).as_ptr(),
-                ptr::null(),
-                ptr::null(),
-                SW_SHOWNORMAL,
-            )
-        };
-        if opened as isize <= 32 {
-            set_text(
-                self.feedback,
-                &format!("请用浏览器打开 {ZHIPU_KEYS_PAGE} 创建密钥。"),
-            );
-        }
     }
     pub unsafe fn new(cfg: &Config, feedback: &str) -> Result<Self, String> {
         let form = Form::new("截图翻译助手 · 设置", 700, 486)?;
@@ -569,7 +646,7 @@ impl Settings {
             SETTINGS_NAVIGATION,
             WS_TABSTOP
                 | (LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT) as u32,
-            [14, 82, 148, 184],
+            [14, 82, 148, 270],
             0,
         );
         if navigation.is_null() {
@@ -643,7 +720,7 @@ impl Settings {
             ES_AUTOHSCROLL as u32,
         );
         let mode = form.combo(214, &MODES, cfg.offline as usize, [427, 100, 241, 110]);
-        let services = ServiceEditor::new(&form, &cfg.online_services);
+        let services = ServiceEditor::new(&form, &cfg.online_services, cfg.local_position());
         form.building_page.set(Some(SettingsPage::Updates));
         let startup = form.checkbox(
             "登录 Windows 时启动",
@@ -672,6 +749,48 @@ impl Settings {
         let check = form.button("立即检查", CHECK_UPDATES, [208, 301, 118, 31]);
         let update_status = form.label("", [208, 344, 460, 39]);
 
+        form.building_page.set(Some(SettingsPage::Migration));
+        form.title("加密配置备份", [208, 83, 460, 27], TextRole::Section);
+        form.label(
+            "导出已保存的设置和 API 密钥，换机时用同一个密码导入。",
+            [208, 125, 460, 48],
+        );
+        form.label("备份密码", [208, 190, 460, 23]);
+        let migration_password = form.edit(
+            "",
+            248,
+            [208, 220, 460, 30],
+            (ES_PASSWORD | ES_AUTOHSCROLL) as u32,
+        );
+        form.button("导出加密配置…", EXPORT_CONFIG, [208, 271, 153, 32]);
+        form.button("导入加密配置…", IMPORT_CONFIG, [373, 271, 153, 32]);
+        form.label(
+            "导入后可切换分类核对，点击“保存设置”后生效。",
+            [208, 329, 460, 43],
+        );
+
+        form.building_page.set(Some(SettingsPage::About));
+        form.title(
+            &format!("SnipText   {}", env!("CARGO_PKG_VERSION")),
+            [208, 80, 268, 27],
+            TextRole::Section,
+        );
+        form.label("作者  huanghu996", [476, 83, 192, 23]);
+        form.button("作者 GitHub 主页", OPEN_AUTHOR, [208, 119, 158, 31]);
+        form.button("SnipText 项目仓库", OPEN_PROJECT, [378, 119, 174, 31]);
+        form.title("开源组件", [208, 180, 460, 26], TextRole::Section);
+        form.edit(concat!(
+            "截图与界面　XCap 采集屏幕，windows-rs 调用 Windows 系统接口。\r\n",
+            "文字识别　RapidOCR-json 运行 PaddleOCR 模型，ONNX Runtime 推理，OpenCV 处理图像。\r\n",
+            "本地翻译　Argos 分发 OPUS-MT 英中模型，CTranslate2 推理，SentencePiece 分词，pySBD 分句。\r\n",
+            "配置备份　ring 加密并验证配置备份。"),
+            249, [208, 214, 460, 108], (ES_READONLY | ES_MULTILINE | ES_AUTOVSCROLL) as u32 | WS_VSCROLL);
+        form.button("第三方许可", OPEN_LICENSES, [208, 341, 123, 31]);
+        form.label(
+            "索引见 THIRD-PARTY-NOTICES.txt。组件许可位于 ocr/licenses 和 offline/licenses。",
+            [344, 332, 324, 48],
+        );
+
         form.building_page.set(None);
         let feedback = form.label(feedback, [208, 386, 460, 38]);
         form.button("取消", IDCANCEL as usize, [451, 439, 91, 32]);
@@ -697,6 +816,7 @@ impl Settings {
             auto,
             update_status,
             check,
+            migration_password,
             feedback,
         };
         settings.show_screenshot_directory();
@@ -718,6 +838,7 @@ impl Settings {
                     .into(),
                 offline: sel(self.mode) == 1,
                 online_services,
+                local_translation_position: self.services.local_position(),
                 autostart: checked(self.startup),
                 auto_update: checked(self.auto),
                 update_repo: self.update_repo(),

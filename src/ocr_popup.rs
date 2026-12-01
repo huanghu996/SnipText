@@ -1,5 +1,5 @@
 //! A non-activating OCR or translation result window, owned by the desktop UI thread.
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -8,7 +8,9 @@ use windows_sys::core::w;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Controls::{ShowScrollBar, EM_GETLINECOUNT, EM_LINESCROLL, EM_SETSEL};
+use windows_sys::Win32::UI::Controls::{
+    ShowScrollBar, EM_GETLINECOUNT, EM_LINESCROLL, EM_SETMARGINS, EM_SETSEL,
+};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
@@ -33,8 +35,8 @@ struct State {
     hint_font: Cell<HFONT>,
     dpi: Cell<u32>,
     anchor: RECT,
-    sample: RefCell<Vec<u16>>,
-    long: Cell<bool>,
+    font_height_limit: Cell<i32>,
+    line_height: Cell<i32>,
     arranging: Cell<bool>,
     wheel: Cell<i32>,
 }
@@ -120,33 +122,64 @@ fn px(dip: i32, dpi: u32) -> i32 {
     ((i64::from(dip) * i64::from(dpi.clamp(48, 768)) + 48) / 96) as i32
 }
 
-// Prefer an unobstructed placement next to the selection on the monitor
-// containing most of it. Coordinates remain signed physical desktop pixels.
-fn place(work: RECT, anchor: RECT, width: i32, height: i32, gap: i32) -> RECT {
-    let w = width.clamp(1, (work.right - work.left).max(1));
-    let h = height.clamp(1, (work.bottom - work.top).max(1));
-    let mut x = anchor.left.clamp(work.left, work.right - w);
-    let y = if anchor.bottom.saturating_add(gap).saturating_add(h) <= work.bottom {
-        anchor.bottom.saturating_add(gap)
-    } else if anchor.top.saturating_sub(gap).saturating_sub(h) >= work.top {
-        anchor.top - gap - h
-    } else {
-        if anchor.right.saturating_add(gap).saturating_add(w) <= work.right {
-            x = anchor.right + gap;
-        } else if anchor.left.saturating_sub(gap).saturating_sub(w) >= work.left {
-            x = anchor.left - gap - w;
-        }
-        anchor.top
-    }
-    .clamp(work.top, work.bottom - h);
+fn ordered(rect: RECT) -> RECT {
     RECT {
-        left: x,
-        top: y,
-        right: x + w,
-        bottom: y + h,
+        left: rect.left.min(rect.right),
+        top: rect.top.min(rect.bottom),
+        right: rect.left.max(rect.right),
+        bottom: rect.top.max(rect.bottom),
     }
 }
 
+fn size(rect: RECT) -> (i32, i32) {
+    (
+        rect.right.saturating_sub(rect.left),
+        rect.bottom.saturating_sub(rect.top),
+    )
+}
+
+// The selection and all three candidate bounds are physical screen pixels.
+fn placement(anchor: RECT, work: RECT, monitor: RECT, desktop: RECT, gap: i32) -> RECT {
+    let (width, height) = size(anchor);
+    let (width, height) = (width.max(1), height.max(1));
+    // When a selection cannot fit on one monitor, reuse its original position
+    // rather than moving it into a gap between vertically staggered displays.
+    let single_monitor = [work, monitor].into_iter().find(|&area| {
+        let (w, h) = size(area);
+        width <= w && height <= h
+    });
+    let bounds = single_monitor.unwrap_or(desktop);
+    let (available_w, available_h) = size(bounds);
+    let w = width.min(available_w.max(1));
+    let h = height.min(available_h.max(1));
+    let mut x = anchor
+        .left
+        .clamp(bounds.left, bounds.right.saturating_sub(w).max(bounds.left));
+    let mut y = anchor
+        .top
+        .clamp(bounds.top, bounds.bottom.saturating_sub(h).max(bounds.top));
+    if single_monitor.is_some() {
+        let below = anchor.bottom.saturating_add(gap);
+        let above = anchor.top.saturating_sub(gap).saturating_sub(h);
+        let right = anchor.right.saturating_add(gap);
+        let left = anchor.left.saturating_sub(gap).saturating_sub(w);
+        if below >= bounds.top && below <= bounds.bottom.saturating_sub(h) {
+            y = below;
+        } else if above >= bounds.top && above <= bounds.bottom.saturating_sub(h) {
+            y = above;
+        } else if right >= bounds.left && right <= bounds.right.saturating_sub(w) {
+            x = right;
+        } else if left >= bounds.left && left <= bounds.right.saturating_sub(w) {
+            x = left;
+        }
+    }
+    RECT {
+        left: x,
+        top: y,
+        right: x.saturating_add(w),
+        bottom: y.saturating_add(h),
+    }
+}
 fn dismiss_message(message: u32) -> bool {
     matches!(
         message,
@@ -168,6 +201,7 @@ fn dismiss_message(message: u32) -> bool {
 
 impl ResultPopup {
     pub fn show(owner: HWND, anchor: RECT, title: &str, text: &str) -> Result<Self, String> {
+        let anchor = ordered(anchor);
         let state = Box::new(State {
             mouse_token: NEXT_MOUSE_TOKEN.fetch_add(1, Ordering::Relaxed),
             closed: Arc::new(AtomicBool::new(false)),
@@ -178,8 +212,8 @@ impl ResultPopup {
             hint_font: Cell::new(null_mut()),
             dpi: Cell::new(0),
             anchor,
-            sample: RefCell::new(Vec::new()),
-            long: Cell::new(false),
+            font_height_limit: Cell::new(0),
+            line_height: Cell::new(1),
             arranging: Cell::new(false),
             wheel: Cell::new(0),
         });
@@ -285,8 +319,6 @@ impl ResultPopup {
             .replace('\n', "\r\n")
             .replace('\0', "�");
         let content: Vec<u16> = normalized.encode_utf16().chain(Some(0)).collect();
-        self.state.long.set(content.len() > 1024);
-        *self.state.sample.borrow_mut() = content[..(content.len() - 1).min(1024)].to_vec();
         unsafe {
             if SetWindowTextW(self.state.body.get(), content.as_ptr()) == 0 {
                 return false;
@@ -295,7 +327,9 @@ impl ResultPopup {
             SendMessageW(self.state.body.get(), EM_LINESCROLL, 0, -i32::MAX as isize);
         }
         self.state.wheel.set(0);
-        self.state.arrange()
+        // A new result reflows the child controls in place. Only initial display
+        // and a change to the desktop topology or DPI may reposition the frame.
+        self.state.arrange(self.state.dpi.get() == 0)
     }
 }
 
@@ -310,10 +344,10 @@ impl Drop for ResultPopup {
     }
 }
 
-fn new_font(dip: i32, dpi: u32) -> HFONT {
+fn new_font(height: i32) -> HFONT {
     unsafe {
         CreateFontW(
-            -px(dip, dpi),
+            -height,
             0,
             0,
             0,
@@ -331,148 +365,200 @@ fn new_font(dip: i32, dpi: u32) -> HFONT {
     }
 }
 
+struct ContentLayout {
+    body: RECT,
+    hint: Option<RECT>,
+    scrollbar_fits: bool,
+}
+
+fn content_layout(w: i32, h: i32, dpi: u32, line: i32) -> ContentLayout {
+    let footer = px(20, dpi);
+    let gap = px(6, dpi);
+    let pad = px(12, dpi);
+    let show_hint = w >= px(160, dpi) && h >= 3 * line + footer + gap + 2 * pad;
+    let text_area = if show_hint { h - footer - gap } else { h };
+    let pad_x = pad.min((w - 2 * line).max(0) / 4);
+    let pad_y = pad.min((text_area - line).max(0) / 4);
+    let body = RECT {
+        left: pad_x,
+        top: pad_y,
+        right: w - pad_x,
+        bottom: text_area - pad_y,
+    };
+    ContentLayout {
+        body,
+        hint: show_hint.then_some(RECT {
+            left: pad_x,
+            top: body.bottom + gap,
+            right: body.right,
+            bottom: h - pad_y,
+        }),
+        scrollbar_fits: size(body).0 >= px(92, dpi) && size(body).1 >= 2 * line,
+    }
+}
+
+fn font_line_height(control: HWND, font: HFONT, fallback: i32) -> i32 {
+    unsafe {
+        let dc = GetDC(control);
+        if dc.is_null() {
+            return fallback;
+        }
+        let prev = SelectObject(dc, font);
+        let mut metrics: TEXTMETRICW = zeroed();
+        let measured = GetTextMetricsW(dc, &mut metrics) != 0;
+        SelectObject(dc, prev);
+        ReleaseDC(control, dc);
+        if measured {
+            metrics.tmHeight.max(1)
+        } else {
+            fallback
+        }
+    }
+}
+
+unsafe fn replace_font(window: HWND, slot: &Cell<HFONT>, font: HFONT) {
+    if !font.is_null() {
+        SendMessageW(window, WM_SETFONT, font as usize, 0);
+        let old = slot.replace(font);
+        if !old.is_null() {
+            DeleteObject(old);
+        }
+    }
+}
+
 impl State {
-    fn fonts(&self, dpi: u32) {
-        if self.dpi.replace(dpi) == dpi {
+    fn fonts(&self, dpi: u32, client_height: i32) {
+        // Reserve a pixel so the multiline EDIT can display one complete line.
+        let limit = (client_height - 1).max(1);
+        let dpi_changed = self.dpi.replace(dpi) != dpi;
+        if self.font_height_limit.replace(limit) == limit && !dpi_changed {
             return;
         }
-        for (ctrl, slot, dip) in [
-            (self.body.get(), &self.body_font, 16),
-            (self.hint.get(), &self.hint_font, 12),
-        ] {
-            unsafe {
-                let font = new_font(dip, dpi);
-                if !font.is_null() {
-                    SendMessageW(ctrl, WM_SETFONT, font as usize, 0);
-                    let old = slot.replace(font);
-                    if !old.is_null() {
-                        DeleteObject(old);
-                    }
+        unsafe {
+            if dpi_changed {
+                replace_font(self.hint.get(), &self.hint_font, new_font(px(12, dpi)));
+            }
+            let mut height = px(16, dpi).min(limit).max(1);
+            loop {
+                let font = new_font(height);
+                let line = font_line_height(self.body.get(), font, height);
+                if font.is_null() || line <= limit || height == 1 {
+                    self.line_height.set(line);
+                    replace_font(self.body.get(), &self.body_font, font);
+                    break;
                 }
+                DeleteObject(font);
+                height = ((i64::from(height) * i64::from(limit) / i64::from(line)) as i32)
+                    .clamp(1, height - 1);
             }
         }
     }
 
-    fn arrange(&self) -> bool {
+    fn arrange(&self, relocate: bool) -> bool {
         if self.body.get().is_null() {
             return false;
         }
         if self.arranging.replace(true) {
             return true;
         }
-        let result = self.layout();
+        let result = self.layout(relocate);
         self.arranging.set(false);
         result
     }
 
-    fn layout(&self) -> bool {
+    fn layout(&self, relocate: bool) -> bool {
         unsafe {
             let hwnd = self.hwnd.get();
             let body = self.body.get();
-            let monitor = MonitorFromRect(&self.anchor, MONITOR_DEFAULTTONEAREST);
-            let mut mi: MONITORINFO = zeroed();
-            mi.cbSize = size_of::<MONITORINFO>() as u32;
-            if GetMonitorInfoW(monitor, &mut mi) == 0 {
+            let mut dpi = self.dpi.get();
+            if relocate {
+                let monitor = MonitorFromRect(&self.anchor, MONITOR_DEFAULTTONEAREST);
+                let mut mi: MONITORINFO = zeroed();
+                mi.cbSize = size_of::<MONITORINFO>() as u32;
+                if GetMonitorInfoW(monitor, &mut mi) == 0 {
+                    return false;
+                }
+                let mut dy = 96;
+                if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dy) < 0 {
+                    dpi = 96;
+                }
+                let left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+                let top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+                let desktop = RECT {
+                    left,
+                    top,
+                    right: left.saturating_add(GetSystemMetrics(SM_CXVIRTUALSCREEN)),
+                    bottom: top.saturating_add(GetSystemMetrics(SM_CYVIRTUALSCREEN)),
+                };
+                let rect = placement(self.anchor, mi.rcWork, mi.rcMonitor, desktop, px(8, dpi));
+                let (w, h) = size(rect);
+                if SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    rect.left,
+                    rect.top,
+                    w,
+                    h,
+                    SWP_NOACTIVATE,
+                ) == 0
+                {
+                    return false;
+                }
+            }
+
+            let mut client: RECT = zeroed();
+            if GetClientRect(hwnd, &mut client) == 0 {
                 return false;
             }
-            let work = mi.rcWork;
-            let (work_w, work_h) = (work.right - work.left, work.bottom - work.top);
-            if work_w <= 0 || work_h <= 0 {
-                return false;
-            }
-            let (mut dpi, mut dy) = (96, 96);
-            if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dy) < 0 {
-                dpi = 96;
-            }
-            self.fonts(dpi);
-            let pad = px(12, dpi);
-            let dc = GetDC(body);
-            let mut measure: RECT = zeroed();
-            let mut metrics: TEXTMETRICW = zeroed();
-            if !dc.is_null() {
-                let prev = SelectObject(dc, self.body_font.get());
-                GetTextMetricsW(dc, &mut metrics);
-                let sample = self.sample.borrow();
-                DrawTextW(
-                    dc,
-                    sample.as_ptr(),
-                    sample.len() as i32,
-                    &mut measure,
-                    DT_CALCRECT | DT_NOPREFIX | DT_EXPANDTABS,
-                );
-                SelectObject(dc, prev);
-                ReleaseDC(body, dc);
-            }
-            let line = metrics.tmHeight.max(px(18, dpi));
-            let widest = px(440, dpi).min(work_w);
-            let narrowest = px(190, dpi).min(widest);
-            let desired = if self.long.get() {
-                widest
-            } else {
-                measure.right - measure.left + 2 * pad + px(12, dpi)
-            };
-            let width = desired.clamp(narrowest, widest);
-            let body_w = (width - 2 * pad - 2).max(1);
-            let footer_h = px(20, dpi);
-            let extra = 2 * pad + px(6, dpi) + footer_h + 2;
-            let max_body = (work_h / 2).min(px(320, dpi)).min(work_h - extra).max(1);
-            // Let the real multiline edit calculate its word wrapping at this
-            // monitor's font and width. Only the short preview is measured above.
+            let (w, h) = size(client);
+            self.fonts(dpi, h);
+            let line = self.line_height.get();
+            let parts = content_layout(w, h, dpi, line);
+            let (body_w, body_h) = size(parts.body);
             ShowScrollBar(body, SB_VERT, 0);
             SetWindowPos(
                 body,
                 null_mut(),
-                pad,
-                pad,
-                body_w,
-                max_body,
-                SWP_NOACTIVATE | SWP_NOZORDER,
-            );
-            let rows = (SendMessageW(body, EM_GETLINECOUNT, 0, 0) as i32).max(1);
-            let desired_h = rows.saturating_mul(line).saturating_add(px(5, dpi));
-            let scroll = desired_h > max_body;
-            let body_h = desired_h.min(max_body);
-            let rect = place(work, self.anchor, width, body_h + extra, px(8, dpi));
-            SetWindowPos(
-                hwnd,
-                HWND_TOPMOST,
-                rect.left,
-                rect.top,
-                rect.right - rect.left,
-                rect.bottom - rect.top,
-                SWP_NOACTIVATE,
-            );
-            SetWindowPos(
-                body,
-                null_mut(),
-                pad,
-                pad,
+                parts.body.left,
+                parts.body.top,
                 body_w,
                 body_h,
                 SWP_NOACTIVATE | SWP_NOZORDER,
             );
-            ShowScrollBar(body, SB_VERT, scroll as i32);
-            SetWindowTextW(
-                self.hint.get(),
-                if scroll {
-                    w!("滚动查看更多 · 点击任意位置关闭")
-                } else {
-                    w!("点击任意位置关闭")
-                },
+            SendMessageW(
+                body,
+                EM_SETMARGINS,
+                (EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize,
+                0,
             );
-            SetWindowPos(
-                self.hint.get(),
-                null_mut(),
-                pad,
-                pad + body_h + px(6, dpi),
-                body_w,
-                footer_h,
-                SWP_NOACTIVATE | SWP_NOZORDER,
-            );
+            let rows = (SendMessageW(body, EM_GETLINECOUNT, 0, 0) as i32).max(1);
+            let overflows = rows > (body_h / line).max(1);
+            ShowScrollBar(body, SB_VERT, (parts.scrollbar_fits && overflows) as i32);
+            if let Some(hint) = parts.hint {
+                let (width, height) = size(hint);
+                SetWindowTextW(
+                    self.hint.get(),
+                    if overflows && width >= px(205, dpi) {
+                        w!("滚动查看更多 · 点击任意位置关闭")
+                    } else {
+                        w!("点击任意位置关闭")
+                    },
+                );
+                SetWindowPos(
+                    self.hint.get(),
+                    null_mut(),
+                    hint.left,
+                    hint.top,
+                    width,
+                    height,
+                    SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
+                );
+            } else {
+                ShowWindow(self.hint.get(), SW_HIDE);
+            }
             true
         }
     }
-
     fn scroll(&self, wparam: WPARAM) {
         let accumulated = self.wheel.get() + ((wparam >> 16) as i16) as i32;
         self.wheel.set(accumulated % 120);
@@ -491,7 +577,7 @@ impl State {
             let count = if lines == u32::MAX {
                 let mut rect: RECT = zeroed();
                 GetClientRect(self.body.get(), &mut rect);
-                ((rect.bottom - rect.top) / px(21, self.dpi.get())).max(1)
+                ((rect.bottom - rect.top) / self.line_height.get().max(1)).max(1)
             } else {
                 lines.min(i32::MAX as u32) as i32
             };
@@ -536,7 +622,7 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                 0
             }
             WM_DPICHANGED | WM_DISPLAYCHANGE => {
-                state.arrange();
+                state.arrange(true);
                 0
             }
             WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT => {
@@ -624,33 +710,71 @@ mod tests {
             assert!(!is_mouse_press(HC_ACTION as i32, msg));
         }
     }
-    #[test]
-    fn popup_uses_work_area_above_a_lower_edge_on_the_left_monitor() {
-        let work = RECT {
-            left: -3840,
-            top: -160,
-            right: 0,
-            bottom: 2000,
-        };
-        let anchor = RECT {
-            left: -90,
-            top: 1850,
-            right: -5,
-            bottom: 1998,
-        };
-        let r = place(work, anchor, 660, 420, 12);
-        assert_eq!((r.right, r.bottom), (0, 1838));
-        assert!(r.left >= work.left && r.top >= work.top);
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT {
+            left,
+            top,
+            right,
+            bottom,
+        }
     }
+    fn coords(r: RECT) -> (i32, i32, i32, i32) {
+        (r.left, r.top, r.right, r.bottom)
+    }
+
     #[test]
-    fn oversized_content_fits_small_monitor() {
-        let r = RECT {
-            left: 1280,
-            top: 80,
-            right: 1600,
-            bottom: 260,
-        };
-        let p = place(r, r, 900, 670, 8);
-        assert_eq!((p.left, p.top, p.right, p.bottom), (1280, 80, 1600, 260));
+    fn reverse_selection_near_a_negative_monitor_edge_keeps_its_physical_extent() {
+        let work = rect(-3840, -160, 0, 2000);
+        let anchor = ordered(rect(-5, 1998, -665, 1578));
+        let p = placement(anchor, work, work, work, 12);
+        assert_eq!(size(p), (660, 420));
+        assert_eq!(coords(p), (-665, 1146, -5, 1566));
+    }
+
+    #[test]
+    fn wide_short_and_tall_narrow_selections_use_available_neighboring_space() {
+        let monitor = rect(-200, -100, 1200, 900);
+        let strip = rect(-100, 0, 1100, 21);
+        let side = rect(-195, -75, -171, 875);
+        let p = placement(strip, monitor, monitor, monitor, 7);
+        assert_eq!(size(p), (1200, 21));
+        assert_eq!(p.top, strip.bottom + 7);
+        let p = placement(side, monitor, monitor, monitor, 7);
+        assert_eq!(size(p), (24, 950));
+        assert_eq!(p.left, side.right + 7);
+    }
+
+    #[test]
+    fn taskbar_and_multiple_monitors_do_not_shrink_an_intact_selection() {
+        let monitor = rect(-1920, 0, 0, 1080);
+        let work = rect(-1920, 0, 0, 1024);
+        let desktop = rect(-1920, -120, 2560, 1440);
+        let tall = rect(-1920, 0, 0, 1070);
+        let wide = rect(-1300, 130, 2410, 320);
+        assert_eq!(
+            coords(placement(tall, work, monitor, desktop, 8)),
+            coords(tall)
+        );
+        assert_eq!(
+            coords(placement(wide, work, monitor, desktop, 8)),
+            coords(wide)
+        );
+        let stale = rect(-4100, -200, 1420, 1380);
+        assert_eq!(
+            coords(placement(stale, work, monitor, desktop, 8)),
+            coords(desktop)
+        );
+    }
+
+    #[test]
+    fn small_client_areas_give_their_pixels_to_the_text() {
+        let low = content_layout(680, 22, 144, 21);
+        assert_eq!(size(low.body).1, 22);
+        assert!(low.hint.is_none() && !low.scrollbar_fits);
+        let narrow = content_layout(25, 840, 144, 32);
+        assert_eq!(size(narrow.body).0, 25);
+        assert!(narrow.hint.is_none() && !narrow.scrollbar_fits);
+        let normal = content_layout(400, 220, 144, 32);
+        assert!(normal.hint.is_some() && normal.scrollbar_fits);
     }
 }

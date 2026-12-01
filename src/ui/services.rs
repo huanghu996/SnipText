@@ -1,7 +1,6 @@
-use super::{
-    enable, get_text, set_text, wide, Form, Surface, TextRole, APPLY_ZHIPU, GET_ZHIPU_KEY,
-};
-use crate::config::{self, OnlineService, ZHIPU_BASE, ZHIPU_MODEL};
+use super::{enable, get_text, set_text, wide, Form, Surface, TextRole};
+use crate::config::{self, OnlineService};
+use std::collections::HashMap;
 use windows_sys::Win32::{
     Foundation::HWND,
     UI::{Controls::EM_SETSEL, Input::KeyboardAndMouse::SetFocus, WindowsAndMessaging::*},
@@ -24,17 +23,46 @@ struct Draft {
     key_edited: bool,
 }
 
+enum Entry {
+    Local,
+    Online(Draft),
+}
+
+fn draft_entries(
+    services: &[OnlineService],
+    local_position: usize,
+    keys: &HashMap<String, String>,
+) -> Vec<Entry> {
+    let mut entries: Vec<_> = services
+        .iter()
+        .cloned()
+        .map(|service| {
+            let key = keys.get(&service.id).cloned();
+            Entry::Online(Draft {
+                service,
+                key_edited: key.is_some(),
+                key,
+            })
+        })
+        .collect();
+    entries.insert(local_position.min(entries.len()), Entry::Local);
+    entries
+}
+
 pub(super) struct ServiceEditor {
     list: HWND,
     name: HWND,
     base: HWND,
     model: HWND,
     key: HWND,
-    add: HWND,
+    online_labels: [HWND; 4],
+    online_help: HWND,
+    local_title: HWND,
+    local_help: HWND,
     remove: HWND,
     up: HWND,
     down: HWND,
-    drafts: Vec<Draft>,
+    entries: Vec<Entry>,
     active: Option<usize>,
 }
 
@@ -52,9 +80,9 @@ fn row(index: usize, name: &str) -> Vec<u16> {
 }
 
 impl ServiceEditor {
-    pub unsafe fn new(form: &Form, entries: &[OnlineService]) -> Self {
+    pub unsafe fn new(form: &Form, services: &[OnlineService], local_position: usize) -> Self {
         form.title(
-            "在线服务（按顺序尝试）",
+            "翻译服务（按顺序尝试）",
             [208, 148, 460, 27],
             TextRole::Section,
         );
@@ -66,78 +94,124 @@ impl ServiceEditor {
             [208, 190, 147, 106],
             WS_EX_CLIENTEDGE,
         );
-        let add = form.button("添加", ADD_SERVICE, [208, 306, 70, 28]);
+        form.button("添加", ADD_SERVICE, [208, 306, 70, 28]);
         let remove = form.button("删除", REMOVE_SERVICE, [285, 306, 70, 28]);
         let up = form.button("上移", MOVE_SERVICE_UP, [208, 343, 70, 28]);
         let down = form.button("下移", MOVE_SERVICE_DOWN, [285, 343, 70, 28]);
         let field = |label, id, y, flags| {
-            form.label(label, [369, y + 5, 69, 23]);
-            form.edit("", id, [439, y, 229, 28], flags | ES_AUTOHSCROLL as u32)
+            (
+                form.label(label, [369, y + 5, 69, 23]),
+                form.edit("", id, [439, y, 229, 28], flags | ES_AUTOHSCROLL as u32),
+            )
         };
-        let name = field("名称", NAME, 190, 0);
-        let base = field("API 地址", BASE, 228, 0);
-        let model = field("模型", MODEL, 266, 0);
-        let key = field("API 密钥", KEY, 304, ES_PASSWORD as u32);
-        form.button("添加智谱预设", APPLY_ZHIPU, [369, 343, 144, 30]);
-        form.button("获取智谱密钥…", GET_ZHIPU_KEY, [523, 343, 145, 30]);
-        let drafts = entries
-            .iter()
-            .cloned()
-            .map(|service| Draft {
-                service,
-                key: None,
-                key_edited: false,
-            })
-            .collect();
+        let (name_label, name) = field("名称", NAME, 190, 0);
+        let (base_label, base) = field("API 地址", BASE, 228, 0);
+        let (model_label, model) = field("模型", MODEL, 266, 0);
+        let (key_label, key) = field("API 密钥", KEY, 304, ES_PASSWORD as u32);
+        let online_help = form.label(
+            "支持 Chat Completions 接口。服务无需密钥时可留空。",
+            [369, 343, 299, 40],
+        );
+        let local_title = form.title("本地英译中", [369, 190, 299, 28], TextRole::Section);
+        let local_help = form.label(
+            "在这台电脑上将英语译成简体中文。无需网络或密钥。默认最后尝试，也可以上移优先使用。",
+            [369, 230, 299, 114],
+        );
+        let entries = draft_entries(services, local_position, &HashMap::new());
         let editor = Self {
             list,
             name,
             base,
             model,
             key,
-            add,
+            online_labels: [name_label, base_label, model_label, key_label],
+            online_help,
+            local_title,
+            local_help,
             remove,
             up,
             down,
-            drafts,
+            entries,
             active: None,
         };
-        editor.rebuild_list((!entries.is_empty()).then_some(0));
+        editor.rebuild_list(0);
         editor.enable_controls();
         editor
     }
 
+    pub fn stage_import(
+        &mut self,
+        services: &[OnlineService],
+        local_position: usize,
+        keys: &HashMap<String, String>,
+        surface: &Surface,
+    ) {
+        // Replace the old selection without flushing its controls into the imported draft.
+        self.active = None;
+        self.entries = draft_entries(services, local_position, keys);
+        surface.loading_service.set(true);
+        for field in [self.name, self.base, self.model, self.key] {
+            set_text(field, "");
+        }
+        surface.loading_service.set(false);
+        surface.key_edited.set(false);
+        self.rebuild_list(0);
+        self.enable_controls();
+    }
+
     fn enable_controls(&self) {
-        let active = self.active.is_some();
+        let active = self.selected_online();
         for field in [self.name, self.base, self.model, self.key, self.remove] {
             enable(field, active);
         }
         enable(self.up, self.active.is_some_and(|i| i > 0));
         enable(
             self.down,
-            self.active.is_some_and(|i| i + 1 < self.drafts.len()),
+            self.active.is_some_and(|i| i + 1 < self.entries.len()),
         );
     }
 
-    fn rebuild_list(&self, selection: Option<usize>) {
+    fn show_details(&self) {
+        let online = self.selected_online();
         unsafe {
-            SendMessageW(self.list, LB_RESETCONTENT, 0, 0);
-            for (i, draft) in self.drafts.iter().enumerate() {
-                SendMessageW(
-                    self.list,
-                    LB_ADDSTRING,
-                    0,
-                    row(i, &draft.service.name).as_ptr() as isize,
-                );
+            for control in self.online_labels.into_iter().chain([
+                self.name,
+                self.base,
+                self.model,
+                self.key,
+                self.online_help,
+            ]) {
+                ShowWindow(control, if online { SW_SHOWNA } else { SW_HIDE });
             }
-            if let Some(index) = selection {
-                SendMessageW(self.list, LB_SETCURSEL, index, 0);
+            for control in [self.local_title, self.local_help] {
+                ShowWindow(control, if online { SW_HIDE } else { SW_SHOWNA });
             }
         }
     }
 
+    fn selected_online(&self) -> bool {
+        matches!(
+            self.active.map(|index| &self.entries[index]),
+            Some(Entry::Online(_))
+        )
+    }
+
+    fn rebuild_list(&self, selection: usize) {
+        unsafe {
+            SendMessageW(self.list, LB_RESETCONTENT, 0, 0);
+            for (i, entry) in self.entries.iter().enumerate() {
+                let name = match entry {
+                    Entry::Online(draft) => &draft.service.name,
+                    Entry::Local => "本地英译中",
+                };
+                SendMessageW(self.list, LB_ADDSTRING, 0, row(i, name).as_ptr() as isize);
+            }
+            SendMessageW(self.list, LB_SETCURSEL, selection, 0);
+        }
+    }
+
     fn flush(&mut self, surface: &Surface) {
-        if let Some(draft) = self.active.and_then(|idx| self.drafts.get_mut(idx)) {
+        if let Some(Entry::Online(draft)) = self.active.and_then(|idx| self.entries.get_mut(idx)) {
             draft.service.name = get_text(self.name).trim().into();
             draft.service.base = get_text(self.base).trim().trim_end_matches('/').into();
             draft.service.model = get_text(self.model).trim().into();
@@ -147,10 +221,12 @@ impl ServiceEditor {
     }
 
     fn show(&mut self, selected: Option<usize>, surface: &Surface) -> Result<(), String> {
-        self.active = selected.filter(|i| *i < self.drafts.len());
+        self.active = selected.filter(|i| *i < self.entries.len());
         let mut result = Ok(());
         surface.loading_service.set(true);
-        if let Some(draft) = self.active.and_then(|index| self.drafts.get_mut(index)) {
+        if let Some(Entry::Online(draft)) =
+            self.active.and_then(|index| self.entries.get_mut(index))
+        {
             if draft.key.is_none() {
                 draft.key = Some(
                     config::read_service_key(&draft.service).unwrap_or_else(|_| {
@@ -172,6 +248,7 @@ impl ServiceEditor {
         }
         surface.loading_service.set(false);
         self.enable_controls();
+        self.show_details();
         result
     }
 
@@ -179,10 +256,12 @@ impl ServiceEditor {
         let index = unsafe { SendMessageW(self.list, LB_GETCURSEL, 0, 0) };
         let target = usize::try_from(index)
             .ok()
-            .filter(|i| *i < self.drafts.len());
+            .filter(|i| *i < self.entries.len());
         if self.active != target {
             self.flush(surface);
             self.show(target, surface)?;
+        } else {
+            self.show_details();
         }
         Ok(())
     }
@@ -194,80 +273,80 @@ impl ServiceEditor {
         self.flush(surface);
         let index = self.active;
         let target = match (id, index) {
-            (ADD_SERVICE | APPLY_ZHIPU, _) => {
-                let (name, base, model) = if id == APPLY_ZHIPU {
-                    ("智谱免费模型", ZHIPU_BASE, ZHIPU_MODEL)
-                } else {
-                    ("新服务", "", "")
-                };
+            (ADD_SERVICE, _) => {
                 let service = OnlineService {
                     id: config::new_service_id(),
-                    name: name.into(),
-                    base: base.into(),
-                    model: model.into(),
+                    name: "新服务".into(),
+                    base: String::new(),
+                    model: String::new(),
                 };
-                self.drafts.push(Draft {
-                    service,
-                    key: Some(String::new()),
-                    key_edited: false,
-                });
-                Some(self.drafts.len() - 1)
+                let slot = if matches!(self.entries.last(), Some(Entry::Local)) {
+                    self.entries.len() - 1
+                } else {
+                    self.entries.len()
+                };
+                self.entries.insert(
+                    slot,
+                    Entry::Online(Draft {
+                        service,
+                        key: Some(String::new()),
+                        key_edited: false,
+                    }),
+                );
+                slot
             }
-            (REMOVE_SERVICE, Some(i)) => {
-                self.drafts.remove(i);
-                self.drafts.len().checked_sub(1).map(|last| i.min(last))
+            (REMOVE_SERVICE, Some(i)) if self.selected_online() => {
+                self.entries.remove(i);
+                i.min(self.entries.len() - 1)
             }
             (MOVE_SERVICE_UP, Some(i)) if i > 0 => {
-                self.drafts.swap(i - 1, i);
-                Some(i - 1)
+                self.entries.swap(i - 1, i);
+                i - 1
             }
-            (MOVE_SERVICE_DOWN, Some(i)) if i + 1 < self.drafts.len() => {
-                self.drafts.swap(i, i + 1);
-                Some(i + 1)
+            (MOVE_SERVICE_DOWN, Some(i)) if i + 1 < self.entries.len() => {
+                self.entries.swap(i, i + 1);
+                i + 1
             }
             _ => return Ok(()),
         };
         self.rebuild_list(target);
-        let result = self.show(target, surface);
+        let result = self.show(Some(target), surface);
         unsafe {
             match id {
                 ADD_SERVICE => {
                     SetFocus(self.name);
                     SendMessageW(self.name, EM_SETSEL, 0, -1);
                 }
-                APPLY_ZHIPU => {
-                    SetFocus(self.key);
-                }
                 _ => {
-                    SetFocus(if target.is_some() {
-                        self.list
-                    } else {
-                        self.add
-                    });
+                    SetFocus(self.list);
                 }
             }
         }
         result
     }
 
+    pub fn local_position(&self) -> Option<usize> {
+        self.entries
+            .iter()
+            .position(|entry| matches!(entry, Entry::Local))
+            .filter(|i| i + 1 < self.entries.len())
+    }
+
     pub fn values(&mut self, surface: &Surface) -> (Vec<OnlineService>, Vec<(String, String)>) {
         self.flush(surface);
-        let services = self
-            .drafts
-            .iter()
-            .map(|draft| draft.service.clone())
-            .collect();
-        let keys = self
-            .drafts
-            .iter()
-            .filter(|draft| draft.key_edited)
-            .map(|draft| {
-                (
-                    draft.service.id.clone(),
-                    draft.key.clone().unwrap_or_default(),
-                )
-            })
-            .collect();
+        let mut services = Vec::new();
+        let mut keys = Vec::new();
+        for entry in &self.entries {
+            if let Entry::Online(draft) = entry {
+                services.push(draft.service.clone());
+                if draft.key_edited {
+                    keys.push((
+                        draft.service.id.clone(),
+                        draft.key.clone().unwrap_or_default(),
+                    ));
+                }
+            }
+        }
         (services, keys)
     }
 }
@@ -307,6 +386,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn imported_keys_follow_their_services_with_the_local_entry_in_between() {
+        let profiles = ["one", "two"].map(|id| OnlineService {
+            id: id.into(),
+            name: id.into(),
+            base: format!("https://{id}.example.test"),
+            model: "test".into(),
+        });
+        let keys = HashMap::from([
+            ("two".into(), String::new()),
+            ("one".into(), "example-only".into()),
+        ]);
+        let entries = draft_entries(&profiles, 1, &keys);
+        let [Entry::Online(first), Entry::Local, Entry::Online(second)] = entries.as_slice() else {
+            panic!("imported service order changed");
+        };
+        assert!(first.key_edited && second.key_edited);
+        assert_eq!(first.key.as_deref(), Some("example-only"));
+        assert_eq!(second.key.as_deref(), Some(""));
+    }
+
+    #[test]
     fn changing_the_endpoint_invalidates_the_key_before_switch_or_save() {
         unsafe {
             super::super::register(std::ptr::null_mut(), Some(DefWindowProcW)).unwrap();
@@ -317,9 +417,11 @@ mod tests {
                 base: format!("https://{name}.example.test/v1"),
                 model: "test".into(),
             });
-            let mut editor = ServiceEditor::new(&form, &services);
-            for draft in &mut editor.drafts {
-                draft.key = Some("existing-test-value".into());
+            let mut editor = ServiceEditor::new(&form, &services, services.len());
+            for entry in &mut editor.entries {
+                if let Entry::Online(draft) = entry {
+                    draft.key = Some("existing-test-value".into());
+                }
             }
             editor.read_selection(&form.surface).unwrap();
             assert_eq!(get_text(editor.key), "existing-test-value");
@@ -345,6 +447,31 @@ mod tests {
             assert_eq!(
                 editor.values(&form.surface).1,
                 [("one".into(), String::new())]
+            );
+            // Local starts last, can move through the list, and cannot be removed.
+            let local = services.len();
+            assert_eq!(
+                SendMessageW(editor.list, LB_GETCOUNT, 0, 0),
+                (local + 1) as isize
+            );
+            SendMessageW(editor.list, LB_SETCURSEL, local, 0);
+            editor.read_selection(&form.surface).unwrap();
+            assert!(!editor.selected_online());
+            editor.command(MOVE_SERVICE_UP, &form.surface).unwrap();
+            assert_eq!(editor.local_position(), Some(1));
+            editor.command(MOVE_SERVICE_UP, &form.surface).unwrap();
+            assert_eq!(editor.local_position(), Some(0));
+            editor.command(REMOVE_SERVICE, &form.surface).unwrap();
+            assert_eq!(editor.values(&form.surface).0.len(), local);
+            assert_eq!(editor.local_position(), Some(0));
+            editor.command(MOVE_SERVICE_DOWN, &form.surface).unwrap();
+            editor.command(MOVE_SERVICE_DOWN, &form.surface).unwrap();
+            assert_eq!(editor.local_position(), None);
+            editor.command(ADD_SERVICE, &form.surface).unwrap();
+            assert_eq!(editor.active, Some(local));
+            assert_eq!(
+                SendMessageW(editor.list, LB_GETCOUNT, 0, 0),
+                (local + 2) as isize
             );
         }
     }

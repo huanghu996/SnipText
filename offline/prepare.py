@@ -1,4 +1,4 @@
-"""Build the optional Windows x64 offline pack. Requires build-time Python 3.9+."""
+"""Build the Windows x64 offline pack for the installer and update repair."""
 
 import argparse
 import hashlib
@@ -87,7 +87,8 @@ def populate(cache, root):
     for directory in (runtime, packages, licenses, model):
         directory.mkdir(parents=True)
     for name in ("worker.py", "NOTICE.txt"):
-        shutil.copy2(SOURCE / name, root)
+        # Release payloads keep these text files identical across Git checkout settings.
+        (root / name).write_bytes((SOURCE / name).read_bytes().replace(b"\r\n", b"\n"))
     for name in FILES:
         if name.endswith("LICENSE.txt"):
             shutil.copy2(cache / name, licenses)

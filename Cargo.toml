@@ -12,7 +12,8 @@ serde_json = "1"
 ureq = { version = "2.12", features = ["json"] }
 url = "2"
 sha2 = "0.10"
-zip = { version = "4", default-features = false }
+ring = "0.17"
+zip = { version = "4", default-features = false, features = ["deflate-flate2"] }
 semver = "1"
 xcap = "=0.9.11"
 windows = { version = "0.62", features = [

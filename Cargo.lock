@@ -1489,6 +1489,7 @@ version = "0.1.5"
 dependencies = [
  "base64",
  "png 0.17.16",
+ "ring",
  "semver",
  "serde",
  "serde_json",
@@ -2390,6 +2391,7 @@ checksum = "caa8cd6af31c3b31c6631b8f483848b91589021b28fffe50adada48d4f4d2ed1"
 dependencies = [
  "arbitrary",
  "crc32fast",
+ "flate2",
  "indexmap",
  "memchr",
 ]
