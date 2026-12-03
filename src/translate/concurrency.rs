@@ -126,6 +126,8 @@ mod tests {
                     &service,
                     LanguagePair::EN_ZH,
                     "",
+                    false,
+                    &mut |_| {},
                     &cancelled,
                     timeout,
                     |_| {

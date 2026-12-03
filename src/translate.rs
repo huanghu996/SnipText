@@ -8,7 +8,7 @@ pub use preview::LocalPreview;
 
 use crate::config::{Config, OnlineService};
 use serde_json::{json, Value};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,6 +52,8 @@ pub fn test_service(
         service,
         LanguagePair::EN_ZH,
         system_prompt,
+        false,
+        &mut |_| {},
         cancelled,
         Duration::from_secs(15),
         |_| Ok(key),
@@ -72,18 +74,22 @@ pub fn translate_selection(
     pair: LanguagePair,
     cancelled: &AtomicBool,
     preview: Option<&LocalPreview>,
+    on_partial: &mut dyn FnMut(&TranslationSource, &str),
 ) -> Result<Translation, String> {
     let result = translate_with(
         text,
         cfg,
         pair,
         cancelled,
-        |service| {
+        on_partial,
+        |service, emit| {
             request_service(
                 text,
                 service,
                 pair,
                 &cfg.translation_system_prompt,
+                cfg.stream_translation,
+                emit,
                 cancelled,
                 ONLINE_TIMEOUT,
                 crate::config::read_service_key,
@@ -136,7 +142,8 @@ fn translate_with(
     cfg: &Config,
     pair: LanguagePair,
     cancelled: &AtomicBool,
-    mut online: impl FnMut(&OnlineService) -> Result<String, String>,
+    on_partial: &mut dyn FnMut(&TranslationSource, &str),
+    mut online: impl FnMut(&OnlineService, &mut dyn FnMut(&str)) -> Result<String, String>,
     local: impl Fn() -> Result<String, String>,
 ) -> Result<Translation, String> {
     if cancelled.load(Ordering::Acquire) {
@@ -164,8 +171,10 @@ fn translate_with(
         if cancelled.load(Ordering::Acquire) {
             return Err(CANCELLED.into());
         }
+        let source = engine.source(index + 1);
+        let mut emit = |delta: &str| on_partial(&source, delta);
         let result = match engine {
-            Engine::Online(service) => online(service),
+            Engine::Online(service) => online(service, &mut emit),
             Engine::Local if pair != LanguagePair::EN_ZH => Err(crate::i18n::format(
                 "本地模型仅支持英文译为简体中文。“{0} → {1}”请使用在线服务。",
                 &[
@@ -181,7 +190,6 @@ fn translate_with(
         if cancelled.load(Ordering::Acquire) {
             return Err(CANCELLED.into());
         }
-        let source = engine.source(index + 1);
         match result {
             Ok(text) => return Ok(Translation { text, source }),
             Err(reason) => {
@@ -211,6 +219,8 @@ fn online(text: &str, base: &str, model: &str, key: &str) -> Result<String, Stri
         &service,
         LanguagePair::EN_ZH,
         "",
+        false,
+        &mut |_| {},
         &AtomicBool::new(false),
         ONLINE_TIMEOUT,
         |_| Ok(key.into()),
@@ -233,6 +243,8 @@ fn request_service(
     service: &OnlineService,
     pair: LanguagePair,
     system_prompt: &str,
+    stream: bool,
+    on_partial: &mut dyn FnMut(&str),
     cancelled: &AtomicBool,
     timeout: Duration,
     read_key: impl FnOnce(&OnlineService) -> Result<String, String>,
@@ -243,6 +255,8 @@ fn request_service(
         service,
         pair,
         system_prompt,
+        stream,
+        on_partial,
         cancelled,
         timeout,
         read_key,
@@ -261,6 +275,8 @@ fn request_completion(
     service: &OnlineService,
     pair: LanguagePair,
     custom_prompt: &str,
+    stream: bool,
+    on_partial: &mut dyn FnMut(&str),
     cancelled: &AtomicBool,
     timeout: Duration,
     read_key: impl FnOnce(&OnlineService) -> Result<String, String>,
@@ -277,12 +293,23 @@ fn request_completion(
     }
     let key = read_key(service).map_err(|_| "无法读取此服务的 Windows 凭据。")?;
     let key = key.trim();
-    let agent = ureq::AgentBuilder::new()
-        .timeout(timeout)
+    let mut builder = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(8))
-        .redirects(0)
-        .build();
-    let mut request = agent.post(url.as_str()).set("Accept", "application/json");
+        .redirects(0);
+    // A stream may legitimately run longer than a whole buffered reply; guard
+    // it against stalled reads instead of a total deadline.
+    builder = if stream {
+        builder.timeout_read(Duration::from_secs(30))
+    } else {
+        builder.timeout(timeout)
+    };
+    let agent = builder.build();
+    let accept = if stream {
+        "text/event-stream"
+    } else {
+        "application/json"
+    };
+    let mut request = agent.post(url.as_str()).set("Accept", accept);
     if !key.is_empty() {
         if key.chars().any(char::is_control) {
             return Err("密钥包含无效字符，请重新粘贴。".into());
@@ -295,7 +322,7 @@ fn request_completion(
             {"role": "system", "content": system_prompt(custom_prompt, pair)},
             {"role": "user", "content": text}
         ],
-        "stream": false
+        "stream": stream
     });
     reasoning::apply(&mut body, &url, service.thinking);
     // Hold capacity for the actual transfer, including the response body.
@@ -325,22 +352,46 @@ fn request_completion(
             return Err("无法连接翻译服务或请求超时，请检查网络和接口地址。".into());
         }
     };
-    const LIMIT: u64 = 2 * 1024 * 1024;
-    let mut bytes = Vec::new();
-    response
-        .into_reader()
-        .take(LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "翻译服务响应中断或读取超时。")?;
+    let streaming_reply = stream
+        && response
+            .header("content-type")
+            .is_some_and(|value| value.to_ascii_lowercase().contains("text/event-stream"));
+    if !streaming_reply {
+        const LIMIT: u64 = 2 * 1024 * 1024;
+        let mut bytes = Vec::new();
+        response
+            .into_reader()
+            .take(LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "翻译服务响应中断或读取超时。")?;
+        drop(permit);
+        if cancelled.load(Ordering::Acquire) {
+            return Err(CANCELLED.into());
+        }
+        return parse_reply(&bytes);
+    }
+    let content = read_event_stream(response.into_reader(), cancelled, on_partial)?;
     drop(permit);
     if cancelled.load(Ordering::Acquire) {
         return Err(CANCELLED.into());
     }
+    let content = content.trim();
+    if content.is_empty() {
+        return Err("服务返回的译文为空，请检查模型是否支持聊天补全接口。".into());
+    }
+    Ok(ServiceReply {
+        content: content.to_owned(),
+        reported_thinking: false,
+    })
+}
+
+fn parse_reply(bytes: &[u8]) -> Result<ServiceReply, String> {
+    const LIMIT: u64 = 2 * 1024 * 1024;
     if bytes.len() as u64 > LIMIT {
         return Err("翻译服务返回的内容过大。".into());
     }
     let result: Value =
-        serde_json::from_slice(&bytes).map_err(|_| "翻译服务没有返回有效的 JSON。")?;
+        serde_json::from_slice(bytes).map_err(|_| "翻译服务没有返回有效的 JSON。")?;
     let choice = result
         .pointer("/choices/0")
         .ok_or("翻译服务没有返回译文。")?;
@@ -358,6 +409,59 @@ fn request_completion(
         content,
         reported_thinking: reasoning::reported_usage(&result),
     })
+}
+
+fn read_event_stream(
+    reader: impl Read,
+    cancelled: &AtomicBool,
+    on_partial: &mut dyn FnMut(&str),
+) -> Result<String, String> {
+    const LIMIT: usize = 2 * 1024 * 1024;
+    let mut reader = BufReader::new(reader);
+    let mut content = String::new();
+    let mut line = String::new();
+    loop {
+        if cancelled.load(Ordering::Acquire) {
+            return Err(CANCELLED.into());
+        }
+        line.clear();
+        let read = reader
+            .read_line(&mut line)
+            .map_err(|_| "翻译服务响应中断或读取超时。")?;
+        if read == 0 {
+            break;
+        }
+        if line.len() > 1024 * 1024 {
+            return Err("翻译服务返回的内容过大。".into());
+        }
+        let Some(data) = line.trim_end_matches(['\r', '\n']).strip_prefix("data:") else {
+            continue;
+        };
+        let data = data.strip_prefix(' ').unwrap_or(data);
+        if data == "[DONE]" {
+            break;
+        }
+        let Ok(chunk) = serde_json::from_str::<Value>(data) else {
+            continue;
+        };
+        let Some(choice) = chunk.pointer("/choices/0") else {
+            continue;
+        };
+        if choice["finish_reason"] == "length" {
+            return Err("模型输出达到长度上限，请检查服务的输出限制。".into());
+        }
+        let Some(delta) = choice.pointer("/delta/content").and_then(Value::as_str) else {
+            continue;
+        };
+        content.push_str(delta);
+        if content.len() > LIMIT {
+            return Err("翻译服务返回的内容过大。".into());
+        }
+        if !delta.is_empty() {
+            on_partial(&content);
+        }
+    }
+    Ok(content)
 }
 
 fn status_message(status: u16) -> String {
@@ -532,7 +636,8 @@ mod tests {
                 &cfg,
                 LanguagePair::EN_ZH.reversed(),
                 &AtomicBool::new(false),
-                |_| Err(status_message(401)),
+                &mut |_, _| {},
+                |_, _| Err(status_message(401)),
                 || panic!("unsupported local direction"),
             )
             .unwrap_err();
@@ -693,6 +798,8 @@ mod tests {
             &service,
             pair,
             "",
+            false,
+            &mut |_| {},
             &AtomicBool::new(false),
             Duration::from_secs(3),
             |_| Ok(String::new()),
@@ -745,6 +852,8 @@ mod tests {
             &service,
             LanguagePair::EN_ZH,
             "Always reply with formal Simplified Chinese.",
+            false,
+            &mut |_| {},
             &AtomicBool::new(false),
             Duration::from_secs(3),
             |_| Ok(String::new()),
@@ -752,6 +861,83 @@ mod tests {
         .unwrap();
         reply.join().unwrap();
         assert_eq!(translated, "早上好。");
+    }
+
+    #[test]
+    fn streaming_replies_emit_growing_snapshots_and_return_the_full_text() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let service = service(
+            "fixture",
+            &format!("http://{}", listener.local_addr().unwrap()),
+        );
+        let reply = thread::spawn(move || {
+            let mut socket = accept_fixture(&listener);
+            let (_, _, request) = read_request(&socket);
+            assert_eq!(request["stream"], true);
+            let events = concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"早上\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"好。\"}}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{events}",
+                events.len()
+            )
+            .unwrap();
+        });
+        let mut snapshots = Vec::new();
+        let translated = request_service(
+            "Good morning.",
+            &service,
+            LanguagePair::EN_ZH,
+            "",
+            true,
+            &mut |partial| snapshots.push(partial.to_owned()),
+            &AtomicBool::new(false),
+            Duration::from_secs(3),
+            |_| Ok(String::new()),
+        )
+        .unwrap();
+        reply.join().unwrap();
+        assert_eq!(translated, "早上好。");
+        assert_eq!(snapshots, ["早上", "早上好。"]);
+    }
+
+    #[test]
+    fn a_provider_that_ignores_streaming_still_returns_the_buffered_reply() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let service = service("fixture", &base);
+        let reply = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let (_, _, request) = read_request(&socket);
+            assert_eq!(request["stream"], true);
+            let body = r#"{"choices":[{"message":{"content":"Buffered reply"}}]}"#;
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let mut snapshots = Vec::new();
+        let translated = request_service(
+            "Good morning.",
+            &service,
+            LanguagePair::EN_ZH,
+            "",
+            true,
+            &mut |partial| snapshots.push(partial.to_owned()),
+            &AtomicBool::new(false),
+            Duration::from_secs(3),
+            |_| Ok(String::new()),
+        )
+        .unwrap();
+        reply.join().unwrap();
+        assert_eq!(translated, "Buffered reply");
+        assert!(snapshots.is_empty());
     }
 
     #[test]
@@ -778,7 +964,8 @@ mod tests {
                     &cfg,
                     pair,
                     &cancelled,
-                    |_| Ok("在线译文".into()),
+                    &mut |_, _| {},
+                    |_, _| Ok("在线译文".into()),
                     no_local
                 )
                 .unwrap(),
@@ -796,7 +983,8 @@ mod tests {
                 &only_local,
                 pair,
                 &cancelled,
-                |_| panic!("offline mode"),
+                &mut |_, _| {},
+                |_, _| panic!("offline mode"),
                 no_local,
             )
             .unwrap_err();
@@ -811,7 +999,8 @@ mod tests {
             &cfg,
             same,
             &cancelled,
-            |_| panic!("same language"),
+            &mut |_, _| {},
+            |_, _| panic!("same language"),
             no_local
         )
         .unwrap_err()
@@ -824,7 +1013,8 @@ mod tests {
             },
             LanguagePair::EN_ZH,
             &cancelled,
-            |_| panic!("offline mode"),
+            &mut |_, _| {},
+            |_, _| panic!("offline mode"),
             no_local
         )
         .unwrap_err()
@@ -864,7 +1054,8 @@ mod tests {
                 &cfg,
                 LanguagePair::detect(source),
                 &cancelled,
-                |s| attempt(&s.id),
+                &mut |_, _| {},
+                |s, _| attempt(&s.id),
                 || attempt("local"),
             );
             let source = if winner == "local" {
@@ -888,7 +1079,8 @@ mod tests {
             &cfg,
             LanguagePair::detect("こんにちは"),
             &cancelled,
-            |_| Err("HTTP 429".into()),
+            &mut |_, _| {},
+            |_, _| Err("HTTP 429".into()),
             || panic!("incompatible local engine was started"),
         )
         .unwrap_err();
@@ -904,7 +1096,8 @@ mod tests {
                 &cfg,
                 LanguagePair::detect("Hello"),
                 &cancelled,
-                |_| panic!("no online services"),
+                &mut |_, _| {},
+                |_, _| panic!("no online services"),
                 || Ok("本地译文".into())
             )
             .unwrap(),
@@ -931,7 +1124,8 @@ mod tests {
                 &cfg,
                 LanguagePair::detect("Hello"),
                 &cancelled,
-                |_| cancel(),
+                &mut |_, _| {},
+                |_, _| cancel(),
                 unexpected
             )
             .unwrap_err(),
@@ -943,7 +1137,8 @@ mod tests {
                 &cfg,
                 LanguagePair::detect("Hello"),
                 &cancelled,
-                |_| unexpected(),
+                &mut |_, _| {},
+                |_, _| unexpected(),
                 unexpected
             )
             .unwrap_err(),
@@ -957,7 +1152,8 @@ mod tests {
                 &cfg,
                 LanguagePair::detect("Hello"),
                 &cancelled,
-                |_| unexpected(),
+                &mut |_, _| {},
+                |_, _| unexpected(),
                 cancel
             )
             .unwrap_err(),
@@ -981,12 +1177,15 @@ mod tests {
             &cfg,
             LanguagePair::detect(text),
             cancelled,
-            |s| {
+            &mut |_, _| {},
+            |s, _| {
                 request_service(
                     text,
                     s,
                     LanguagePair::detect(text),
                     "",
+                    false,
+                    &mut |_| {},
                     cancelled,
                     timeout,
                     &mut read_key,
@@ -1052,6 +1251,8 @@ mod tests {
                 &service,
                 LanguagePair::EN_ZH,
                 "",
+                false,
+                &mut |_| {},
                 &cancelled,
                 ONLINE_TIMEOUT,
                 |_| panic!("unapproved address must never load credentials"),
@@ -1065,6 +1266,8 @@ mod tests {
             &service,
             LanguagePair::EN_ZH,
             "",
+            false,
+            &mut |_| {},
             &cancelled,
             ONLINE_TIMEOUT,
             |_| {
@@ -1097,6 +1300,8 @@ mod tests {
             &service,
             LanguagePair::EN_ZH,
             "",
+            false,
+            &mut |_| {},
             &AtomicBool::new(false),
             Duration::from_secs(2),
             |_| Ok("fixture-key".into()),
@@ -1266,6 +1471,8 @@ mod tests {
                     &profile,
                     LanguagePair::EN_ZH,
                     "",
+                    false,
+                    &mut |_| {},
                     &AtomicBool::new(false),
                     Duration::from_secs(3),
                     |_| Ok(String::new()),

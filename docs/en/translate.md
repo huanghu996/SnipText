@@ -72,6 +72,15 @@ When an online service comes before the local one, English-to-Chinese waits up t
 
 Set "Local preview delay (s)" on the "Translate" page to anywhere from 1 to 60 seconds, or 0 to turn this off.
 
+## Streaming output
+
+On the "Translate" page you can turn "Stream translations as they are generated" on or off. It's on by default.
+
+- When on, online services show the translation as it is generated, so you don't wait for a long paragraph to finish.
+- If the service stops partway through, the text shown so far stays.
+- When off, the complete translation is shown in one go once it arrives.
+- This only affects online services; the local English-to-Chinese model always shows its result in one go.
+
 ## Parallel requests
 
 "Parallel requests" sets how many online requests can run at once. The default is 1 and the range is 1 to 8. "Test API" counts as a request too. Once the limit is reached, new requests wait in line.

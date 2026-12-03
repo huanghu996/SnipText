@@ -93,7 +93,8 @@ GitHub 更新仓库	GitHub 更新儲存庫	Update repository	更新先リポジ�
 本地译文等待时间（秒）	本機譯文等待時間（秒）	Local preview delay (s)	ローカル訳の待ち時間（秒）
 在线并发数	線上並行數	Parallel requests	同時リクエスト数
 0（关闭）	0（關閉）	0 (Off)	0（オフ）
-在线翻译仍在等待时，先显示本地英译中结果。在线译文返回后会自动替换。	等候線上翻譯時，先顯示本機英譯中結果。收到線上譯文後會自動取代。	If the online translation is still pending, show a local English-to-Chinese preview. The online result replaces it when ready.	オンライン翻訳の応答が遅いときは、まずローカルの英語→中国語訳を表示し、オンラインの訳文が届くと自動で差し替えます。
+在线翻译等待时先显示本地译文，返回后自动替换。	等候線上翻譯時先顯示本機譯文，返回後自動取代。	While the online translation is pending, show the local preview and replace it when the online result arrives.	オンライン翻訳を待つ間はローカル訳を先に表示し、届いた訳文で自動的に置き換えます。
+流式输出译文（边生成边显示）	串流輸出譯文（邊產生邊顯示）	Stream translations as they are generated	訳文をストリーミング表示（生成しながら表示）
 模型思考	模型思考	Reasoning	思考レベル
 关闭（默认）	關閉（預設）	Off (default)	オフ（初期設定）
 低	低	Low	低

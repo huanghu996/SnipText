@@ -40,6 +40,7 @@ pub struct Config {
     pub ocr_auto_copy: bool,
     pub ocr_prewarm: bool,
     pub offline: bool,
+    pub stream_translation: bool,
     #[serde(deserialize_with = "read_translation_prompt")]
     pub translation_system_prompt: String,
     #[serde(deserialize_with = "read_preview_delay")]
@@ -64,6 +65,7 @@ impl Default for Config {
             ocr_auto_copy: true,
             ocr_prewarm: false,
             offline: false,
+            stream_translation: true,
             translation_system_prompt: String::new(),
             local_preview_delay_secs: 3,
             online_concurrency: 1,
@@ -373,6 +375,7 @@ mod tests {
         assert_eq!(cfg.online_concurrency, 1);
         assert!(!cfg.ocr_prewarm);
         assert!(cfg.ocr_auto_copy);
+        assert!(cfg.stream_translation);
         assert!(cfg.translation_system_prompt.is_empty());
         let saved: Config = serde_json::from_str(r#"{"language":"en"}"#).unwrap();
         assert_eq!(saved.language, "en");
@@ -381,6 +384,7 @@ mod tests {
         assert_eq!(saved.online_concurrency, 1);
         assert!(!saved.ocr_prewarm);
         assert!(saved.ocr_auto_copy);
+        assert!(saved.stream_translation);
         assert!(saved.translation_system_prompt.is_empty());
         cfg.translation_system_prompt = "Use formal wording.\nKeep names as-is.".into();
         let restored = decode(&serde_json::to_vec(&cfg).unwrap()).unwrap();
@@ -392,6 +396,13 @@ mod tests {
             MAX_TRANSLATION_PROMPT_CHARS
         );
         cfg.translation_system_prompt.clear();
+        cfg.stream_translation = false;
+        assert!(
+            !decode(&serde_json::to_vec(&cfg).unwrap())
+                .unwrap()
+                .stream_translation
+        );
+        cfg.stream_translation = true;
         cfg.ocr_auto_copy = false;
         assert!(!decode(&serde_json::to_vec(&cfg).unwrap()).unwrap().ocr_auto_copy);
         cfg.ocr_auto_copy = true;

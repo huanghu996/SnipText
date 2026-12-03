@@ -44,10 +44,12 @@ enum Event {
     PopupLanguagesChanged(usize, usize),
     PopupClosed(usize),
     TranslationPreview(u64, Arc<AtomicBool>, String),
+    TranslationPartial(u64, Arc<AtomicBool>, String, translate::TranslationSource),
     Translated(u64, Arc<AtomicBool>, Result<translate::Translation, String>),
 }
 static EVENTS: OnceLock<(mpsc::Sender<Event>, u32)> = OnceLock::new();
 static EXPLORER: OnceLock<u32> = OnceLock::new();
+const STREAM_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
 fn send(event: Event) {
     if let Some((tx, tid)) = EVENTS.get() {
         if tx.send(event).is_ok() {
@@ -152,6 +154,7 @@ struct App {
     result_popup: Option<(u64, ResultPopup)>,
     pending_translation: Option<TranslationRequest>,
     local_preview: Option<translate::LocalPreview>,
+    stream_shown: Option<u64>,
     translation_workers: usize,
     warning: String,
     running: bool,
@@ -442,6 +445,7 @@ impl App {
         popup.set_text(crate::i18n::tr("正在翻译…"));
         let cancelled = popup.closed_flag();
         self.cancel_local_preview();
+        self.stream_shown = None;
         let preview_token = Arc::clone(&cancelled);
         self.local_preview = translate::LocalPreview::schedule(
             Arc::clone(&source),
@@ -521,18 +525,37 @@ impl App {
         let cfg = self.cfg.clone();
         self.translation_workers += 1;
         thread::spawn(move || {
+            let TranslationRequest {
+                popup_token,
+                source,
+                pair,
+                cancelled,
+                preview,
+            } = request;
+            let worker_cancelled = Arc::clone(&cancelled);
+            let mut last_flush = None;
+            let mut on_partial = move |engine: &translate::TranslationSource, text: &str| {
+                let now = std::time::Instant::now();
+                let due = !last_flush.is_some_and(|last| now.duration_since(last) < STREAM_INTERVAL);
+                if due && !worker_cancelled.load(Ordering::Acquire) {
+                    last_flush = Some(now);
+                    send(Event::TranslationPartial(
+                        popup_token,
+                        Arc::clone(&worker_cancelled),
+                        text.to_owned(),
+                        engine.clone(),
+                    ));
+                }
+            };
             let result = translate::translate_selection(
-                &request.source,
+                &source,
                 &cfg,
-                request.pair,
-                &request.cancelled,
-                request.preview.as_ref(),
+                pair,
+                &cancelled,
+                preview.as_ref(),
+                &mut on_partial,
             );
-            send(Event::Translated(
-                request.popup_token,
-                request.cancelled,
-                result,
-            ));
+            send(Event::Translated(popup_token, cancelled, result));
         });
     }
 
@@ -955,14 +978,30 @@ impl App {
                     }
                 }
             }
+            Event::TranslationPartial(token, cancelled, text, source) => {
+                if !cancelled.load(Ordering::Acquire) {
+                    if let Some(popup) = self.active_popup(token) {
+                        if Arc::ptr_eq(&cancelled, &popup.closed_flag()) {
+                            popup.set_translation(text, source);
+                            self.cancel_local_preview();
+                            self.stream_shown = Some(token);
+                        }
+                    }
+                }
+            }
             Event::Translated(token, cancelled, out) => {
                 self.translation_workers -= 1;
+                let streamed = self.stream_shown == Some(token);
+                if streamed {
+                    self.stream_shown = None;
+                }
                 if !cancelled.load(Ordering::Acquire) {
                     if let Some(popup) = self.active_popup(token) {
                         match out {
                             Ok(translation) => {
                                 popup.set_translation(translation.text, translation.source);
                             }
+                            Err(_) if streamed => {}
                             Err(error) => {
                                 popup.set_text(&crate::i18n::message(&error));
                             }
@@ -1017,6 +1056,7 @@ pub fn run() -> Result<(), String> {
             result_popup: None,
             pending_translation: None,
             local_preview: None,
+            stream_shown: None,
             translation_workers: 0,
             warning,
             running: true,

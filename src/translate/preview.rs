@@ -219,7 +219,8 @@ mod tests {
                 &cfg,
                 LanguagePair::EN_ZH,
                 &AtomicBool::new(false),
-                |_| online.clone(),
+                &mut |_, _| {},
+                |_, _| online.clone(),
                 || preview.result(),
             )
             .unwrap();

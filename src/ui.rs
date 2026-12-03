@@ -483,6 +483,7 @@ pub struct Settings {
     mode: HWND,
     preview_delay: HWND,
     online_concurrency: HWND,
+    stream: HWND,
     prompt: HWND,
     services: ServiceEditor,
     ocr_status: HWND,
@@ -547,6 +548,7 @@ impl Settings {
         set_sel(self.ui_language, preference_index(&cfg.ui_language));
         set_sel(self.mode, cfg.offline as usize);
         set_sel(self.preview_delay, cfg.local_preview_delay_secs as usize);
+        set_checked(self.stream, cfg.stream_translation);
         set_sel(
             self.online_concurrency,
             (cfg.online_concurrency - 1) as usize,
@@ -880,19 +882,25 @@ impl Settings {
             [617, 445, 51, 200],
         );
         form.label(
-            "在线翻译仍在等待时，先显示本地英译中结果。在线译文返回后会自动替换。",
-            [208, 480, 460, 45],
+            "在线翻译等待时先显示本地译文，返回后自动替换。",
+            [208, 478, 460, 22],
+        );
+        let stream = form.checkbox(
+            "流式输出译文（边生成边显示）",
+            259,
+            [208, 504, 460, 26],
+            cfg.stream_translation,
         );
         form.title(
             "系统提示词（可选）",
-            [208, 532, 190, 27],
+            [208, 536, 190, 27],
             TextRole::Section,
         );
-        form.label("仅用于在线翻译，留空则用内置提示词", [398, 533, 270, 22]);
+        form.label("仅用于在线翻译，留空则用内置提示词", [398, 537, 270, 22]);
         let prompt = form.edit(
             &cfg.translation_system_prompt,
             258,
-            [208, 563, 460, 70],
+            [208, 567, 460, 66],
             (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32 | WS_VSCROLL,
         );
         form.building_page.set(Some(SettingsPage::Startup));
@@ -1031,6 +1039,7 @@ impl Settings {
             mode,
             preview_delay,
             online_concurrency,
+            stream,
             prompt,
             services,
             ocr_status,
@@ -1069,6 +1078,7 @@ impl Settings {
                     .0
                     .into(),
                 offline: sel(self.mode) == 1,
+                stream_translation: checked(self.stream),
                 translation_system_prompt: get_text(self.prompt).trim().to_owned(),
                 local_preview_delay_secs: sel(self.preview_delay) as u32,
                 online_concurrency: sel(self.online_concurrency) as u32 + 1,
