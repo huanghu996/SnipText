@@ -18,6 +18,7 @@ pub use services::{
 
 pub const ACTIONS: [&str; 3] = ["截图", "OCR 并复制", "截图翻译"];
 pub const MAX_ONLINE_CONCURRENCY: u32 = 8;
+pub const MAX_TRANSLATION_PROMPT_CHARS: usize = 2000;
 pub const LANGUAGES: [(&str, &str); 6] = [
     ("zh-Hans", "中英文（默认）"),
     ("en", "英语专用"),
@@ -39,6 +40,8 @@ pub struct Config {
     pub ocr_auto_copy: bool,
     pub ocr_prewarm: bool,
     pub offline: bool,
+    #[serde(deserialize_with = "read_translation_prompt")]
+    pub translation_system_prompt: String,
     #[serde(deserialize_with = "read_preview_delay")]
     pub local_preview_delay_secs: u32,
     #[serde(deserialize_with = "read_online_concurrency")]
@@ -61,6 +64,7 @@ impl Default for Config {
             ocr_auto_copy: true,
             ocr_prewarm: false,
             offline: false,
+            translation_system_prompt: String::new(),
             local_preview_delay_secs: 3,
             online_concurrency: 1,
             online_services: Vec::new(),
@@ -79,6 +83,10 @@ fn previous_ui_language() -> String {
 
 fn read_preview_delay<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     u32::deserialize(d).map(|seconds| seconds.min(60))
+}
+
+fn read_translation_prompt<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    String::deserialize(d).map(|text| text.chars().take(MAX_TRANSLATION_PROMPT_CHARS).collect())
 }
 
 fn read_online_concurrency<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
@@ -365,6 +373,7 @@ mod tests {
         assert_eq!(cfg.online_concurrency, 1);
         assert!(!cfg.ocr_prewarm);
         assert!(cfg.ocr_auto_copy);
+        assert!(cfg.translation_system_prompt.is_empty());
         let saved: Config = serde_json::from_str(r#"{"language":"en"}"#).unwrap();
         assert_eq!(saved.language, "en");
         assert_eq!(saved.ui_language, "zh-Hans");
@@ -372,6 +381,17 @@ mod tests {
         assert_eq!(saved.online_concurrency, 1);
         assert!(!saved.ocr_prewarm);
         assert!(saved.ocr_auto_copy);
+        assert!(saved.translation_system_prompt.is_empty());
+        cfg.translation_system_prompt = "Use formal wording.\nKeep names as-is.".into();
+        let restored = decode(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+        assert_eq!(restored.translation_system_prompt, cfg.translation_system_prompt);
+        let long = "字".repeat(MAX_TRANSLATION_PROMPT_CHARS + 50);
+        let clamped = decode(format!(r#"{{"translation_system_prompt":"{long}"}}"#).as_bytes()).unwrap();
+        assert_eq!(
+            clamped.translation_system_prompt.chars().count(),
+            MAX_TRANSLATION_PROMPT_CHARS
+        );
+        cfg.translation_system_prompt.clear();
         cfg.ocr_auto_copy = false;
         assert!(!decode(&serde_json::to_vec(&cfg).unwrap()).unwrap().ocr_auto_copy);
         cfg.ocr_auto_copy = true;

@@ -103,3 +103,6 @@ GitHub 更新仓库	GitHub 更新儲存庫	Update repository	更新先リポジ�
 后台预先加载识别引擎，加快识别	在背景預先載入辨識引擎，加快辨識	Preload the OCR engine in the background for faster recognition	認識エンジンをバックグラウンドで事前に読み込み、認識を高速化
 会常驻一个识别进程，多占用一些内存。	會常駐一個辨識程序，多佔用一些記憶體。	Keeps one OCR process running, which uses some extra memory.	認識プロセスが常駐するため、メモリを少し多く使用します。
 识别后自动复制文字	辨識後自動複製文字	Copy recognized text automatically	認識した文字を自動でコピー
+系统提示词（可选）	系統提示詞（選填）	System prompt (optional)	システムプロンプト（任意）
+仅用于在线翻译，留空则用内置提示词	僅用於線上翻譯，留空則使用內建提示詞	Online translation only; leave blank to use the built-in prompt	オンライン翻訳のみに使用。空欄の場合は組み込みのプロンプトを使用します。
+翻译提示词最多 {0} 个字符，请精简后再保存。	翻譯提示詞最多 {0} 個字元，請精簡後再儲存。	The translation prompt is limited to {0} characters. Shorten it and save again.	翻訳プロンプトは最大 {0} 文字です。短くしてから保存してください。

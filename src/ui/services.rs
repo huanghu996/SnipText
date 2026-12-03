@@ -113,13 +113,13 @@ impl ServiceEditor {
             "",
             SERVICE_LIST,
             WS_TABSTOP | WS_VSCROLL | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32,
-            [208, 190, 147, 106],
+            [208, 184, 147, 78],
             WS_EX_CLIENTEDGE,
         );
-        form.button("添加", ADD_SERVICE, [208, 306, 70, 28]);
-        let remove = form.button("删除", REMOVE_SERVICE, [285, 306, 70, 28]);
-        let up = form.button("上移", MOVE_SERVICE_UP, [208, 343, 70, 28]);
-        let down = form.button("下移", MOVE_SERVICE_DOWN, [285, 343, 70, 28]);
+        form.button("添加", ADD_SERVICE, [208, 268, 70, 28]);
+        let remove = form.button("删除", REMOVE_SERVICE, [285, 268, 70, 28]);
+        let up = form.button("上移", MOVE_SERVICE_UP, [208, 301, 70, 28]);
+        let down = form.button("下移", MOVE_SERVICE_DOWN, [285, 301, 70, 28]);
         let field = |label, id, y, flags| {
             (
                 form.label(label, [369, y + 5, 81, 23]),
@@ -127,42 +127,42 @@ impl ServiceEditor {
             )
         };
         let (name_label, name) = field("名称", NAME, 184, 0);
-        let (base_label, base) = field("API 地址", BASE, 216, 0);
-        let (model_label, model) = field("模型", MODEL, 248, 0);
-        let (key_label, key) = field("API 密钥", KEY, 280, ES_PASSWORD as u32);
-        let thinking_label = form.label("模型思考", [369, 317, 81, 23]);
+        let (base_label, base) = field("API 地址", BASE, 214, 0);
+        let (model_label, model) = field("模型", MODEL, 244, 0);
+        let (key_label, key) = field("API 密钥", KEY, 274, ES_PASSWORD as u32);
+        let thinking_label = form.label("模型思考", [369, 307, 81, 23]);
         let levels = ThinkingLevel::ALL
             .iter()
             .map(|level| tr(level.label()))
             .collect::<Vec<_>>();
-        let thinking = form.combo(THINKING, &levels, 0, [451, 312, 217, 150]);
+        let thinking = form.combo(THINKING, &levels, 0, [451, 302, 217, 150]);
         let online_help = form.control(
             "STATIC",
             "支持 Chat Completions 接口。服务无需密钥时可留空。",
             ONLINE_HELP,
             windows_sys::Win32::System::SystemServices::SS_NOPREFIX as u32,
-            [369, 347, 299, 44],
+            [369, 336, 299, 44],
             0,
         );
         let http_consent = form.checkbox(
             "允许向此地址明文发送文字和密钥",
             HTTP_CONSENT,
-            [369, 347, 299, 40],
+            [369, 336, 299, 40],
             false,
         );
-        let test = form.button("测试 API", TEST_SERVICE, [208, 398, 112, 32]);
+        let test = form.button("测试 API", TEST_SERVICE, [208, 334, 112, 32]);
         let test_status = form.control(
             "STATIC",
             "",
             TEST_STATUS,
             windows_sys::Win32::System::SystemServices::SS_NOPREFIX as u32,
-            [334, 392, 334, 66],
+            [334, 384, 334, 60],
             0,
         );
-        let local_title = form.title("本地英译中", [369, 190, 299, 28], TextRole::Section);
+        let local_title = form.title("本地英译中", [369, 186, 299, 28], TextRole::Section);
         let local_help = form.label(
             "在这台电脑上将英语译成简体中文。无需网络或密钥。默认最后尝试，也可以上移优先使用。",
-            [369, 230, 299, 114],
+            [369, 226, 299, 114],
         );
         let entries = draft_entries(services, local_position, &HashMap::new());
         let editor = Self {

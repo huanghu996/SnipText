@@ -45,7 +45,7 @@ pub const MENU_REPAIR_OCR: usize = 103;
 pub const MENU_ACTION: usize = 110;
 pub const MENU_LANG: usize = 120;
 pub const CLASS: &str = "SnipText.NativeWindow.1";
-const SETTINGS_FOOTER_TOP: i32 = 584;
+const SETTINGS_FOOTER_TOP: i32 = 680;
 
 pub fn error(message: &str) {
     unsafe {
@@ -483,6 +483,7 @@ pub struct Settings {
     mode: HWND,
     preview_delay: HWND,
     online_concurrency: HWND,
+    prompt: HWND,
     services: ServiceEditor,
     ocr_status: HWND,
     ocr_report: HWND,
@@ -550,6 +551,7 @@ impl Settings {
             self.online_concurrency,
             (cfg.online_concurrency - 1) as usize,
         );
+        set_text(self.prompt, &cfg.translation_system_prompt);
         set_checked(self.startup, cfg.autostart);
         set_checked(self.auto, cfg.auto_update);
         set_text(self.repo, &cfg.update_repo);
@@ -723,11 +725,14 @@ impl Settings {
         self.services.command(id, &self.form.surface)
     }
 
-    pub fn begin_service_test(&mut self) -> Option<(Arc<AtomicBool>, OnlineService, String)> {
+    pub fn begin_service_test(&mut self) -> Option<(Arc<AtomicBool>, OnlineService, String, String)> {
         if self.page != Some(SettingsPage::Translation) {
             return None;
         }
-        self.services.begin_test(&self.form.surface)
+        let prompt = get_text(self.prompt).trim().to_owned();
+        self.services
+            .begin_test(&self.form.surface)
+            .map(|(token, service, key)| (token, service, key, prompt))
     }
 
     pub fn finish_service_test(&mut self, token: &Arc<AtomicBool>, result: Result<(), String>) {
@@ -855,16 +860,16 @@ impl Settings {
             [427, 100, 241, 110],
         );
         let services = ServiceEditor::new(&form, &cfg.online_services, cfg.local_position());
-        form.label("本地译文等待时间（秒）", [208, 464, 170, 25]);
+        form.label("本地译文等待时间（秒）", [208, 450, 170, 25]);
         let mut delays = vec![tr("0（关闭）").to_owned()];
         delays.extend((1..=60).map(|seconds| seconds.to_string()));
         let preview_delay = form.combo(
             570,
             &delays.iter().map(String::as_str).collect::<Vec<_>>(),
             cfg.local_preview_delay_secs as usize,
-            [382, 459, 111, 220],
+            [382, 445, 111, 220],
         );
-        form.label("在线并发数", [503, 464, 110, 25]);
+        form.label("在线并发数", [503, 450, 110, 25]);
         let limits: Vec<_> = (1..=MAX_ONLINE_CONCURRENCY)
             .map(|limit| limit.to_string())
             .collect();
@@ -872,11 +877,23 @@ impl Settings {
             572,
             &limits.iter().map(String::as_str).collect::<Vec<_>>(),
             (cfg.online_concurrency - 1) as usize,
-            [617, 459, 51, 200],
+            [617, 445, 51, 200],
         );
         form.label(
             "在线翻译仍在等待时，先显示本地英译中结果。在线译文返回后会自动替换。",
-            [208, 498, 460, 45],
+            [208, 480, 460, 45],
+        );
+        form.title(
+            "系统提示词（可选）",
+            [208, 532, 190, 27],
+            TextRole::Section,
+        );
+        form.label("仅用于在线翻译，留空则用内置提示词", [398, 533, 270, 22]);
+        let prompt = form.edit(
+            &cfg.translation_system_prompt,
+            258,
+            [208, 563, 460, 70],
+            (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32 | WS_VSCROLL,
         );
         form.building_page.set(Some(SettingsPage::Startup));
         let startup = form.checkbox(
@@ -1014,6 +1031,7 @@ impl Settings {
             mode,
             preview_delay,
             online_concurrency,
+            prompt,
             services,
             ocr_status,
             ocr_report,
@@ -1051,6 +1069,7 @@ impl Settings {
                     .0
                     .into(),
                 offline: sel(self.mode) == 1,
+                translation_system_prompt: get_text(self.prompt).trim().to_owned(),
                 local_preview_delay_secs: sel(self.preview_delay) as u32,
                 online_concurrency: sel(self.online_concurrency) as u32 + 1,
                 online_services,

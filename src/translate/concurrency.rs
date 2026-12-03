@@ -125,6 +125,7 @@ mod tests {
                     "fixture source",
                     &service,
                     LanguagePair::EN_ZH,
+                    "",
                     &cancelled,
                     timeout,
                     |_| {

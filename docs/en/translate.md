@@ -51,6 +51,15 @@ Each service has its own "Reasoning" setting. The default is "Off".
 - Low, Medium, High: let the model spend more time on hard sentences. Models support different levels, so click "Test API" after changing it.
 - Service default: doesn't send this setting, so the service uses its own default. Pick it if the API rejects the other levels.
 
+## Translation prompt
+
+At the bottom of the "Translate" page of the settings you can write a custom system prompt. SnipText puts it in front of the built-in translation instruction, for example to set a consistent tone, spell out terminology or request an output format.
+
+- It applies to online translation services only; the local English-to-Chinese model ignores it.
+- Leave it blank to use just the built-in instruction.
+- Up to 2000 characters.
+- Changes take effect after you save; "Test API" also uses the current prompt.
+
 ## Order of services
 
 You can add several services and arrange them with "Up" and "Down". Translation starts with the first one; on a timeout, rate limit or unsupported language it moves on to the next, and shows the first result that succeeds.

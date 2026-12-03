@@ -148,7 +148,7 @@ struct App {
     bindings: Bindings,
     settings: Option<ui::Settings>,
     service_test_running: bool,
-    pending_service_test: Option<(Arc<AtomicBool>, config::OnlineService, String)>,
+    pending_service_test: Option<(Arc<AtomicBool>, config::OnlineService, String, String)>,
     result_popup: Option<(u64, ResultPopup)>,
     pending_translation: Option<TranslationRequest>,
     local_preview: Option<translate::LocalPreview>,
@@ -218,6 +218,13 @@ impl App {
         if !cfg.toolbar_buttons.contains(&true) {
             form.select_page(Capture);
             return Err("请给截图工具条至少留一个按钮。".into());
+        }
+        if cfg.translation_system_prompt.chars().count() > config::MAX_TRANSLATION_PROMPT_CHARS {
+            form.select_page(Translation);
+            return Err(crate::i18n::format(
+                "翻译提示词最多 {0} 个字符，请精简后再保存。",
+                &[&config::MAX_TRANSLATION_PROMPT_CHARS.to_string()],
+            ));
         }
         config::validate_services(&cfg.online_services).map_err(|error| {
             form.select_page(Translation);
@@ -570,13 +577,13 @@ impl App {
         }
         // A slow request may still be finishing after its settings were edited.
         // Keep only the newest pending test, and use a single worker at a time.
-        if let Some((cancelled, service, key)) = self.pending_service_test.take() {
+        if let Some((cancelled, service, key, prompt)) = self.pending_service_test.take() {
             if cancelled.load(Ordering::Acquire) {
                 return;
             }
             self.service_test_running = true;
             thread::spawn(move || {
-                let result = translate::test_service(&service, key, &cancelled);
+                let result = translate::test_service(&service, key, &prompt, &cancelled);
                 send(Event::ServiceTested(cancelled, result));
             });
         }
