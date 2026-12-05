@@ -373,8 +373,8 @@ fn check_reporting(
     };
     match repair() {
         Ok(fingerprint) => {
-            report("已恢复引擎、语言模型和字典，并启用了新副本。");
             report_models(&fingerprint.path, report);
+            report("已恢复引擎、语言模型和字典，并启用了新副本。");
             let path = fingerprint.path.clone();
             accept(cache, &mut state, fingerprint);
             *last_failure = None;

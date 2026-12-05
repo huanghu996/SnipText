@@ -45,3 +45,4 @@ function Get-TestArchive([string]$Module, [string]$HashConstant) {
 $ocr = Get-TestArchive 'ocr_download.rs' 'SHA256'
 $null = Get-TestArchive 'offline_bundle.rs' 'SHA'
 Expand-Archive -LiteralPath $ocr -DestinationPath (Join-Path $dist 'ocr') -Force
+& (Join-Path $PSScriptRoot 'prepare-table.ps1') -Destination (Join-Path $dist 'ocr')
