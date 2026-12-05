@@ -11,11 +11,18 @@ use std::sync::{
 use std::{cell::Cell, collections::HashMap, mem, os::windows::ffi::OsStrExt, path::PathBuf, ptr};
 pub(crate) mod appearance;
 mod hotkey_recorder;
+mod ids;
+mod layout;
 mod services;
 mod surface;
 pub(crate) use appearance::TextRole;
+pub use ids::{
+    CHECK_UPDATES, CHOOSE_SCREENSHOT_DIRECTORY, EXPORT_CONFIG, IMPORT_CONFIG, MOVE_SERVICE_DOWN,
+    OCR_TABLES, OPEN_AUTHOR, OPEN_LICENSES, OPEN_PROJECT, REPAIR_STARTUP,
+    RESET_SCREENSHOT_DIRECTORY, SAVE, SERVICE_LIST, SETTINGS_NAVIGATION, TEST_SERVICE,
+};
+use layout::Column;
 use services::ServiceEditor;
-pub use services::{MOVE_SERVICE_DOWN, SERVICE_LIST, TEST_SERVICE};
 use surface::{Child, Surface};
 use windows_sys::Win32::System::SystemServices::SS_NOPREFIX;
 use windows_sys::Win32::{
@@ -30,18 +37,6 @@ use windows_sys::Win32::{
 pub const TRAY_MSG: u32 = WM_APP + 11;
 pub const SHOW_SETTINGS: u32 = WM_APP + 12;
 pub const WAKE: u32 = WM_APP + 13;
-pub const SAVE: usize = 501;
-pub const CHOOSE_SCREENSHOT_DIRECTORY: usize = 512;
-pub const RESET_SCREENSHOT_DIRECTORY: usize = 513;
-pub const SETTINGS_NAVIGATION: usize = 514;
-pub const OCR_TABLES: usize = 235;
-pub const EXPORT_CONFIG: usize = 520;
-pub const IMPORT_CONFIG: usize = 521;
-pub const OPEN_AUTHOR: usize = 522;
-pub const OPEN_PROJECT: usize = 523;
-pub const OPEN_LICENSES: usize = 524;
-pub const REPAIR_STARTUP: usize = 525;
-pub const CHECK_UPDATES: usize = 509;
 pub const MENU_SETTINGS: usize = 100;
 pub const MENU_EXIT: usize = 101;
 pub const MENU_UPDATES: usize = 102;
@@ -278,7 +273,33 @@ impl Form {
         }
         let mut position = mem::zeroed();
         GetWindowRect(hwnd, &mut position);
-        form.rescale(GetDpiForWindow(hwnd).max(96), position);
+        let mut cursor = POINT { x: 0, y: 0 };
+        let monitor = if GetCursorPos(&mut cursor) != 0 {
+            MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST)
+        } else {
+            MonitorFromRect(&position, MONITOR_DEFAULTTONEAREST)
+        };
+        let dpi = GetDpiForWindow(hwnd).max(96);
+        let mut info: MONITORINFO = mem::zeroed();
+        info.cbSize = mem::size_of_val(&info) as u32;
+        if GetMonitorInfoW(monitor, &mut info) != 0 {
+            let mut frame: RECT = mem::zeroed();
+            windows_sys::Win32::UI::HiDpi::AdjustWindowRectExForDpi(
+                &mut frame,
+                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+                0,
+                WS_EX_CONTROLPARENT,
+                dpi,
+            );
+            let total_w = width * dpi as i32 / 96 + (frame.right - frame.left);
+            let total_h = height * dpi as i32 / 96 + (frame.bottom - frame.top);
+            let work = info.rcWork;
+            position.left = work.left + ((work.right - work.left) - total_w) / 2;
+            position.top = work.top + ((work.bottom - work.top) - total_h) / 2;
+            position.right = position.left + total_w;
+            position.bottom = position.top + total_h;
+        }
+        form.rescale(dpi, position);
         Ok(form)
     }
     pub unsafe fn rescale(&mut self, actual_dpi: u32, position: RECT) {
@@ -802,6 +823,7 @@ impl Settings {
         if navigation.is_null() {
             return Err("设置分类未能创建，请重新打开设置。".into());
         }
+        form.surface.attach_nav(navigation);
         for page in SettingsPage::ALL {
             SendMessageW(
                 navigation,
@@ -811,208 +833,239 @@ impl Settings {
             );
         }
         let heading = form.title("", [208, 23, 198, 45], TextRole::Heading);
+        const CONTENT_X: i32 = 208;
+        const CONTENT_W: i32 = 460;
         let hotkey = |page: SettingsPage, text: &str, index: usize| {
             form.building_page.set(Some(page));
-            form.label(text, [208, 88, 175, 24]);
+            form.label(text, [CONTENT_X, 88, 175, 24]);
             let field = form.edit(
                 &cfg.keys[index],
-                210 + index,
+                ids::HOTKEY_EDIT_BASE + index,
                 [385, 82, 184, 30],
                 ES_AUTOHSCROLL as u32,
             );
-            form.button("录制", 527 + index, [578, 82, 90, 30]);
+            form.button("录制", ids::HOTKEY_BUTTON_BASE + index, [578, 82, 90, 30]);
             field
         };
 
         let capture_key = hotkey(SettingsPage::Capture, "截图快捷键", 0);
-        form.title("截图保存位置", [208, 143, 460, 26], TextRole::Section);
+        let mut col = Column::new(CONTENT_X, 143, CONTENT_W);
+        form.title("截图保存位置", col.full(26, 9), TextRole::Section);
         let directory_path = form.edit(
             "",
-            245,
-            [208, 178, 460, 30],
+            ids::DIRECTORY_PATH,
+            col.full(30, 11),
             (ES_READONLY | ES_AUTOHSCROLL) as u32,
         );
+        let mut dir_actions = col.row(31, 35);
         form.button(
             "选择文件夹…",
             CHOOSE_SCREENSHOT_DIRECTORY,
-            [208, 219, 130, 31],
+            dir_actions.take(130, 10),
         );
-        let reset_directory =
-            form.button("恢复默认", RESET_SCREENSHOT_DIRECTORY, [348, 219, 103, 31]);
-        form.title("截图工具条按钮", [208, 285, 460, 25], TextRole::Section);
+        let reset_directory = form.button(
+            "恢复默认",
+            RESET_SCREENSHOT_DIRECTORY,
+            dir_actions.take(103, 0),
+        );
+        form.title("截图工具条按钮", col.full(25, 11), TextRole::Section);
+        let toolbar_rects = col.grid(3, 154, 34, 150, 28, 5);
         let toolbar_buttons = std::array::from_fn(|i| {
             let titles = ["完成", "取消", "保存", "提取文字", "翻译"];
             form.checkbox(
                 titles[i],
-                240 + i,
-                [
-                    208 + (i % 3) as i32 * 154,
-                    321 + (i / 3) as i32 * 34,
-                    150,
-                    28,
-                ],
+                ids::TOOLBAR_BUTTON_BASE + i,
+                toolbar_rects[i],
                 cfg.toolbar_buttons[i],
             )
         });
 
         let ocr_key = hotkey(SettingsPage::Ocr, "识别并复制快捷键", 1);
-        form.label("识别语言", [208, 145, 175, 24]);
+        let mut col = Column::new(CONTENT_X, 138, CONTENT_W);
+        let mut lang_row = col.row(30, 12);
+        form.label("识别语言", lang_row.take_with(7, 175, 24, 2));
         let names = LANGUAGES.map(|(_, name)| tr(name));
         let i = LANGUAGES
             .iter()
             .position(|(id, _)| *id == cfg.language)
             .unwrap_or(0);
-        let language = form.combo(213, &names, i, [385, 138, 283, 220]);
+        let language = form.combo(ids::OCR_LANGUAGE, &names, i, lang_row.rest_with(0, 220));
         let ocr_auto_copy = form.checkbox(
             "识别后自动复制文字",
-            234,
-            [208, 180, 460, 26],
+            ids::OCR_AUTO_COPY,
+            col.full(26, 6),
             cfg.ocr_auto_copy,
         );
         let ocr_tables = form.checkbox(
             "识别表格并输出 Markdown 表格",
             OCR_TABLES,
-            [208, 212, 460, 26],
+            col.full(26, 1),
             cfg.ocr_tables,
         );
-        form.hint("关闭后不加载对应的模型，占用更少内存。", [230, 239, 438, 22]);
-        form.label("识别超时（秒）", [208, 271, 140, 22]);
+        form.hint(
+            "关闭后不加载对应的模型，占用更少内存。",
+            col.indented(22, 22, 4),
+        );
+        let mut timeout_row = col.row(30, 6);
+        form.label("识别超时（秒）", timeout_row.take_with(6, 175, 22, 2));
         let timeouts: Vec<_> = (MIN_OCR_TIMEOUT_SECS..=MAX_OCR_TIMEOUT_SECS)
             .map(|seconds| seconds.to_string())
             .collect();
         let ocr_timeout = form.combo(
-            571,
+            ids::OCR_TIMEOUT,
             &timeouts.iter().map(String::as_str).collect::<Vec<_>>(),
             (cfg.ocr_timeout_secs.clamp(MIN_OCR_TIMEOUT_SECS, MAX_OCR_TIMEOUT_SECS)
                 - MIN_OCR_TIMEOUT_SECS) as usize,
-            [385, 265, 120, 220],
+            timeout_row.take_with(0, 120, 220, 0),
         );
-        form.title("热启动", [208, 301, 460, 26], TextRole::Section);
-        let warm_ocr = form.checkbox("OCR引擎", 233, [208, 329, 140, 26], cfg.warm_ocr);
-        let warm_tables = form.checkbox("表格模型", 237, [348, 329, 140, 26], cfg.warm_tables);
+        form.title("热启动", col.full(26, 2), TextRole::Section);
+        let mut warm_row = col.row(26, 1);
+        let warm_ocr = form.checkbox("OCR引擎", ids::WARM_OCR, warm_row.take(140, 0), cfg.warm_ocr);
+        let warm_tables = form.checkbox(
+            "表格模型",
+            ids::WARM_TABLES,
+            warm_row.take(140, 0),
+            cfg.warm_tables,
+        );
         form.hint(
             "勾选的组件会在后台预先加载，识别更快，但会多占用内存。",
-            [230, 356, 438, 22],
+            col.indented(22, 22, 8),
         );
-        form.title("识别组件", [208, 386, 460, 26], TextRole::Section);
-        let ocr_status = form.label("", [208, 418, 460, 44]);
-        let repair = form.button("检查并修复", MENU_REPAIR_OCR, [208, 465, 145, 31]);
-        form.title("检查记录", [208, 507, 460, 24], TextRole::Section);
+        form.title("识别组件", col.full(26, 6), TextRole::Section);
+        let ocr_status = form.label("", col.full(44, 3));
+        let repair = form.button("检查并修复", MENU_REPAIR_OCR, col.row(31, 11).take(145, 0));
+        form.title("检查记录", col.full(24, 6), TextRole::Section);
         let ocr_report = form.edit(
             tr("点击“检查并修复”可查看检查进度和结果。"),
-            256,
-            [208, 537, 460, 58],
+            ids::OCR_REPORT,
+            col.full(58, 0),
             (ES_READONLY | ES_MULTILINE | ES_AUTOVSCROLL) as u32 | WS_VSCROLL,
         );
 
         form.building_page.set(Some(SettingsPage::Translation));
-        form.label("截图翻译快捷键", [208, 73, 195, 22]);
+        form.label("截图翻译快捷键", [CONTENT_X, 73, 195, 22]);
         form.label("翻译模式", [427, 73, 241, 22]);
         let translate_key = form.edit(
             &cfg.keys[2],
-            212,
-            [208, 100, 126, 29],
+            ids::HOTKEY_EDIT_BASE + 2,
+            [CONTENT_X, 100, 126, 29],
             ES_AUTOHSCROLL as u32,
         );
-        form.button("录制", 529, [340, 100, 75, 29]);
+        form.button("录制", ids::HOTKEY_BUTTON_BASE + 2, [340, 100, 75, 29]);
         let mode = form.combo(
-            214,
+            ids::TRANSLATION_MODE,
             &MODES.map(tr),
             cfg.offline as usize,
             [427, 100, 241, 110],
         );
         let services = ServiceEditor::new(&form, &cfg.online_services, cfg.local_position());
-        form.label("本地译文等待时间（秒）", [208, 450, 170, 25]);
+        let mut col = Column::new(CONTENT_X, 445, CONTENT_W);
+        let mut trans_row = col.row(30, 3);
+        form.label("本地译文等待时间（秒）", trans_row.take_with(5, 170, 25, 4));
         let mut delays = vec![tr("0（关闭）").to_owned()];
         delays.extend((1..=60).map(|seconds| seconds.to_string()));
         let preview_delay = form.combo(
-            570,
+            ids::PREVIEW_DELAY,
             &delays.iter().map(String::as_str).collect::<Vec<_>>(),
             cfg.local_preview_delay_secs as usize,
-            [382, 445, 111, 220],
+            trans_row.take_with(0, 111, 220, 10),
         );
-        form.label("在线并发数", [503, 450, 110, 25]);
+        form.label("在线并发数", trans_row.take_with(5, 110, 25, 4));
         let limits: Vec<_> = (1..=MAX_ONLINE_CONCURRENCY)
             .map(|limit| limit.to_string())
             .collect();
         let online_concurrency = form.combo(
-            572,
+            ids::ONLINE_CONCURRENCY,
             &limits.iter().map(String::as_str).collect::<Vec<_>>(),
             (cfg.online_concurrency - 1) as usize,
-            [617, 445, 51, 200],
+            trans_row.rest_with(0, 200),
         );
         form.hint(
             "在线翻译等待时先显示本地译文，返回后自动替换。",
-            [208, 478, 460, 22],
+            col.full(22, 4),
         );
         let stream = form.checkbox(
             "流式输出译文（边生成边显示）",
-            259,
-            [208, 504, 460, 26],
+            ids::STREAM_TRANSLATION,
+            col.full(26, 6),
             cfg.stream_translation,
         );
-        form.title("系统提示词（可选）", [208, 536, 190, 27], TextRole::Section);
-        form.hint("仅用于在线翻译，留空则用内置提示词", [398, 537, 270, 22]);
+        let mut prompt_header = col.row(27, 4);
+        form.title(
+            "系统提示词（可选）",
+            prompt_header.take(190, 0),
+            TextRole::Section,
+        );
+        form.hint(
+            "仅用于在线翻译，留空则用内置提示词",
+            prompt_header.rest_with(1, 22),
+        );
         let prompt = form.edit(
             &cfg.translation_system_prompt,
-            258,
-            [208, 567, 460, 66],
+            ids::TRANSLATION_PROMPT,
+            col.full(66, 0),
             (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32 | WS_VSCROLL,
         );
+
         form.building_page.set(Some(SettingsPage::Startup));
+        let mut col = Column::new(CONTENT_X, 82, CONTENT_W);
         let startup = form.checkbox(
             "登录 Windows 时启动",
-            230,
-            [208, 82, 460, 28],
+            ids::STARTUP_AUTOSTART,
+            col.full(28, 42),
             cfg.autostart,
         );
-        form.title("Windows 启动项状态", [208, 152, 460, 27], TextRole::Section);
+        form.title("Windows 启动项状态", col.full(27, 16), TextRole::Section);
         let startup_status = form.control(
             "STATIC",
             "正在读取启动项…",
-            250,
+            ids::STARTUP_STATUS,
             SS_NOPREFIX as u32,
-            [208, 195, 460, 64],
+            col.full(64, 17),
             0,
         );
-        let repair_startup = form.button("修复启动项", REPAIR_STARTUP, [208, 276, 135, 32]);
+        let repair_startup =
+            form.button("修复启动项", REPAIR_STARTUP, col.row(32, 0).take(135, 0));
         enable(repair_startup, false);
 
         form.building_page.set(Some(SettingsPage::Migration));
-        form.title("加密配置备份", [208, 83, 460, 27], TextRole::Section);
+        let mut col = Column::new(CONTENT_X, 83, CONTENT_W);
+        form.title("加密配置备份", col.full(27, 15), TextRole::Section);
         form.hint(
             "导出已保存的设置和 API 密钥，换机时用同一个密码导入。",
-            [208, 125, 460, 48],
+            col.full(48, 17),
         );
-        form.label("备份密码", [208, 190, 460, 23]);
+        form.label("备份密码", col.full(23, 7));
         let migration_password = form.edit(
             "",
-            248,
-            [208, 220, 460, 30],
+            ids::MIGRATION_PASSWORD,
+            col.full(30, 21),
             (ES_PASSWORD | ES_AUTOHSCROLL) as u32,
         );
-        form.button("导出加密配置…", EXPORT_CONFIG, [208, 271, 153, 32]);
-        form.button("导入加密配置…", IMPORT_CONFIG, [373, 271, 153, 32]);
+        let mut mig_actions = col.row(32, 26);
+        form.button("导出加密配置…", EXPORT_CONFIG, mig_actions.take(153, 12));
+        form.button("导入加密配置…", IMPORT_CONFIG, mig_actions.take(153, 0));
         form.hint(
             "导入后可切换分类核对，点击“保存设置”后生效。",
-            [208, 329, 460, 43],
+            col.full(43, 0),
         );
 
         form.building_page.set(Some(SettingsPage::Language));
-        form.title("界面语言", [208, 83, 460, 27], TextRole::Section);
+        let mut col = Column::new(CONTENT_X, 83, CONTENT_W);
+        form.title("界面语言", col.full(27, 14), TextRole::Section);
         let options: Vec<_> = PREFERENCES
             .iter()
             .map(|&(code, label)| if code == "system" { tr(label) } else { label })
             .collect();
         let ui_language = form.combo(
-            255,
+            ids::UI_LANGUAGE,
             &options,
             preference_index(&cfg.ui_language),
-            [208, 124, 364, 220],
+            col.row(32, 24).take_with(0, 364, 220, 0),
         );
         form.hint(
             "保存后，设置和托盘菜单会使用所选语言。",
-            [208, 180, 460, 52],
+            col.full(52, 0),
         );
 
         form.building_page.set(Some(SettingsPage::About));
@@ -1024,33 +1077,38 @@ impl Settings {
             ),
             [412, 35, 256, 26],
         );
-        form.button("作者 GitHub 主页", OPEN_AUTHOR, [208, 76, 158, 30]);
-        form.button("SnipText 项目仓库", OPEN_PROJECT, [378, 76, 174, 30]);
-        form.title("软件更新", [208, 122, 460, 26], TextRole::Section);
+        let mut col = Column::new(CONTENT_X, 76, CONTENT_W);
+        let mut links = col.row(30, 16);
+        form.button("作者 GitHub 主页", OPEN_AUTHOR, links.take(158, 12));
+        form.button("SnipText 项目仓库", OPEN_PROJECT, links.take(174, 0));
+        form.title("软件更新", col.full(26, 2), TextRole::Section);
         let auto = form.checkbox(
             "启动时和每 24 小时检查更新，空闲时自动安装",
-            231,
-            [208, 150, 460, 26],
+            ids::AUTO_UPDATE,
+            col.full(26, 6),
             cfg.auto_update,
         );
-        form.label("GitHub 更新仓库", [208, 189, 132, 23]);
+        let mut repo_row = col.row(29, 13);
+        form.label("GitHub 更新仓库", repo_row.take_with(7, 132, 23, 6));
         let repo = form.edit(
             &cfg.update_repo,
-            232,
-            [346, 182, 322, 29],
+            ids::UPDATE_REPO,
+            repo_row.rest_with(0, 29),
             ES_AUTOHSCROLL as u32,
         );
-        let check = form.button("立即检查", CHECK_UPDATES, [208, 224, 118, 30]);
+        let mut check_row = col.row(30, 26);
+        let check = form.button("立即检查", CHECK_UPDATES, check_row.take(118, 13));
         let update_status = form.control(
             "STATIC",
             "",
-            251,
+            ids::UPDATE_STATUS,
             SS_NOPREFIX as u32,
-            [339, 218, 329, 53],
+            check_row.rest_with(-6, 53),
             0,
         );
-        form.title("开源组件", [208, 280, 218, 26], TextRole::Section);
-        form.button("第三方许可", OPEN_LICENSES, [542, 274, 126, 30]);
+        let mut oss_row = col.row(26, 5);
+        form.title("开源组件", oss_row.take(218, 0), TextRole::Section);
+        form.button("第三方许可", OPEN_LICENSES, oss_row.right_with(-6, 126, 30));
         let components = [
             "截图与界面　XCap 采集屏幕，windows-rs 调用系统接口。",
             "文字识别　RapidOCR-json 运行 PaddleOCR 模型，ONNX Runtime 推理，OpenCV 处理图像。",
@@ -1059,18 +1117,18 @@ impl Settings {
         ].map(tr).join("\r\n");
         form.edit(
             &components,
-            249,
-            [208, 311, 460, 127],
+            ids::OPEN_SOURCE_COMPONENTS,
+            col.full(127, 1),
             (ES_READONLY | ES_MULTILINE | ES_AUTOVSCROLL) as u32 | WS_VSCROLL,
         );
         form.hint(
             "THIRD-PARTY-NOTICES.txt · ocr/licenses · offline/licenses",
-            [208, 439, 460, 21],
+            col.full(21, 0),
         );
 
         form.building_page.set(None);
-        let feedback = form.label(&message(feedback), [208, SETTINGS_FOOTER_TOP - 40, 460, 39]);
-        SetWindowLongPtrW(feedback, GWLP_ID, 569);
+        let feedback = form.label(&message(feedback), [CONTENT_X, SETTINGS_FOOTER_TOP - 40, CONTENT_W, 39]);
+        SetWindowLongPtrW(feedback, GWLP_ID, ids::FEEDBACK as isize);
         form.button(
             "取消",
             IDCANCEL as usize,

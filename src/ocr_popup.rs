@@ -3,21 +3,22 @@ mod attribution;
 mod languages;
 mod markdown;
 mod modes;
+mod richedit;
 use crate::i18n::tr;
 use crate::translate::{LanguagePair, TranslationSource};
 use attribution::Attribution;
 use languages::LanguageControls;
 use modes::ModeSwitch;
+use richedit::{content_height, content_width, open_rtf, rich_edit, selection, EM_GETSELTEXT};
 use std::cell::{Cell, RefCell};
-use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
-use windows_sys::core::{w, GUID};
+use std::sync::Arc;
+use windows_sys::core::w;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
-use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, LoadLibraryW};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::Controls::{
     ShowScrollBar, DRAWITEMSTRUCT, EM_GETLINECOUNT, EM_LINESCROLL, EM_SETMARGINS, EM_SETSEL,
@@ -27,7 +28,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_CONTROL, VK_ESCAPE,
 };
 use windows_sys::Win32::UI::Shell::{
-    DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass, SHCreateMemStream,
+    DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -42,169 +43,6 @@ pub const LANGUAGE_CHANGED: u32 = WM_APP + 0x343;
 pub const POPUP_CLOSED: u32 = WM_APP + 0x344;
 pub const OCR_MODE_CHANGED: u32 = WM_APP + 0x347;
 static NEXT_MOUSE_TOKEN: AtomicUsize = AtomicUsize::new(1);
-
-// RichEdit 4.1+ messages and TOM interfaces; windows-sys 0.59 omits them.
-// RTF is loaded through ITextDocument::Open because EM_STREAMIN crashes
-// inside msftedit on some Windows builds, and EN_REQUESTRESIZE never fires
-// on them, so the content height is read from EM_POSFROMCHAR instead.
-const EM_GETOLEINTERFACE: u32 = WM_USER + 60;
-const EM_LINEINDEX: u32 = 0x00BB;
-const EM_LINELENGTH: u32 = 0x00C1;
-const EM_POSFROMCHAR: u32 = WM_USER + 38;
-const EM_EXGETSEL: u32 = WM_USER + 52;
-const EM_GETSELTEXT: u32 = WM_USER + 62;
-const TOM_RTF: i32 = 1;
-const VT_UNKNOWN: u16 = 13;
-const IID_ITEXT_DOCUMENT: GUID = GUID {
-    data1: 0x8CC497C0,
-    data2: 0xA1DF,
-    data3: 0x11CE,
-    data4: [0x80, 0x98, 0x00, 0xAA, 0x00, 0x47, 0xBE, 0x5D],
-};
-
-#[repr(C)]
-struct Variant {
-    kind: u16,
-    reserved: [u16; 3],
-    value: usize,
-    second: usize,
-}
-
-#[repr(C)]
-struct OleVtbl {
-    query_interface:
-        unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32,
-    add_ref: usize,
-    release: unsafe extern "system" fn(*mut c_void) -> u32,
-}
-
-#[repr(C)]
-struct TextDocumentVtbl {
-    query_interface: usize,
-    add_ref: usize,
-    release: unsafe extern "system" fn(*mut c_void) -> u32,
-    // ITextDocument derives from IDispatch, so these include GetTypeInfoCount,
-    // GetTypeInfo, GetIDsOfNames, Invoke, GetName, GetSelection, GetStoryCount,
-    // GetStoryRanges, GetSaved, SetSaved, GetDefaultTabStop, SetDefaultTabStop
-    // and New ahead of Open.
-    dispatch_to_new: [usize; 13],
-    open: unsafe extern "system" fn(*mut c_void, *const Variant, i32, i32) -> i32,
-}
-
-unsafe fn release_interface(unknown: *mut c_void) {
-    unsafe {
-        if !unknown.is_null() {
-            let vtable = *(unknown as *mut *const OleVtbl);
-            ((*vtable).release)(unknown);
-        }
-    }
-}
-
-unsafe fn open_rtf(body: HWND, rtf: &[u8]) -> bool {
-    unsafe {
-        let mut ole: *mut c_void = null_mut();
-        if SendMessageW(
-            body,
-            EM_GETOLEINTERFACE,
-            0,
-            &mut ole as *mut *mut c_void as isize,
-        ) == 0
-            || ole.is_null()
-        {
-            return false;
-        }
-        let mut opened = false;
-        let mut doc: *mut c_void = null_mut();
-        let vtable = *(ole as *mut *const OleVtbl);
-        if ((*vtable).query_interface)(ole, &IID_ITEXT_DOCUMENT, &mut doc) >= 0 && !doc.is_null() {
-            let stream = SHCreateMemStream(rtf.as_ptr(), rtf.len() as u32);
-            if !stream.is_null() {
-                let variant = Variant {
-                    kind: VT_UNKNOWN,
-                    reserved: [0; 3],
-                    value: stream as usize,
-                    second: 0,
-                };
-                let vtable = *(doc as *mut *const TextDocumentVtbl);
-                opened = ((*vtable).open)(doc, &variant, TOM_RTF, 1200) >= 0;
-                release_interface(stream);
-            }
-            release_interface(doc);
-        }
-        release_interface(ole);
-        opened
-    }
-}
-
-fn rich_edit() -> bool {
-    static READY: OnceLock<bool> = OnceLock::new();
-    *READY.get_or_init(|| unsafe { !LoadLibraryW(w!("Msftedit.dll")).is_null() })
-}
-
-// The RTF writer always ends with one empty base-size paragraph, so the top
-// of the second-to-last line is the bottom of the real content. EM_POSFROMCHAR
-// reports layout positions for lines scrolled out of view as well.
-unsafe fn content_height(body: HWND) -> i32 {
-    unsafe {
-        SendMessageW(body, EM_SETSEL, 0, 0);
-        SendMessageW(body, EM_LINESCROLL, 0, -i32::MAX as isize);
-        let count = SendMessageW(body, EM_GETLINECOUNT, 0, 0) as i32;
-        if count < 2 {
-            return 0;
-        }
-        let index = SendMessageW(body, EM_LINEINDEX, (count - 2) as usize, 0);
-        if index < 0 {
-            return 0;
-        }
-        let position = SendMessageW(body, EM_POSFROMCHAR, index as usize, 0);
-        ((position >> 16) as u16 as i16).max(0) as i32
-    }
-}
-
-// Width in device pixels of the longest laid-out line. A line only reaches
-// the control width when it wraps there, so probing at the widest allowed
-// size tells how much width the content actually wants.
-unsafe fn content_width(body: HWND) -> i32 {
-    unsafe {
-        SendMessageW(body, EM_SETSEL, 0, 0);
-        SendMessageW(body, EM_LINESCROLL, 0, -i32::MAX as isize);
-        let count = SendMessageW(body, EM_GETLINECOUNT, 0, 0) as i32;
-        let mut right = 0;
-        for line in 0..count {
-            let index = SendMessageW(body, EM_LINEINDEX, line as usize, 0) as i32;
-            if index < 0 {
-                continue;
-            }
-            let length = SendMessageW(body, EM_LINELENGTH, index as usize, 0) as i32;
-            if length <= 0 {
-                continue;
-            }
-            let position =
-                SendMessageW(body, EM_POSFROMCHAR, (index + length - 1) as usize, 0);
-            let x = (position & 0xffff) as u16 as i16 as i32;
-            right = right.max(x);
-        }
-        right
-    }
-}
-
-#[repr(C)]
-struct CharRange {
-    min: i32,
-    max: i32,
-}
-
-// The character range highlighted in the body, if any.
-unsafe fn selection(body: HWND) -> Option<(i32, i32)> {
-    unsafe {
-        if body.is_null() {
-            return None;
-        }
-        let mut range = CharRange { min: 0, max: 0 };
-        SendMessageW(body, EM_EXGETSEL, 0, &mut range as *mut CharRange as isize);
-        (range.min < range.max).then_some((range.min, range.max))
-    }
-}
 
 pub struct ResultPopup {
     state: Box<State>,
@@ -233,7 +71,6 @@ struct State {
     anchor: RECT,
     baseline: Cell<RECT>,
     work_area: Cell<RECT>,
-    font_height_limit: Cell<i32>,
     line_height: Cell<i32>,
     // Content width already discovered for (revision, dpi, font size).
     natural_width: Cell<(u64, u32, i32, i32)>,
@@ -529,7 +366,6 @@ impl ResultPopup {
             anchor,
             baseline: Cell::new(anchor),
             work_area: Cell::new(anchor),
-            font_height_limit: Cell::new(0),
             line_height: Cell::new(1),
             natural_width: Cell::new((u64::MAX, 0, 0, 0)),
             arranging: Cell::new(false),
@@ -826,7 +662,6 @@ fn fit_size(base: RECT, work: RECT, anchor: RECT, width: i32, height: i32) -> RE
 struct MeasuredContent {
     area: RECT,
     parts: ContentLayout,
-    line: i32,
     /// Height in device pixels the whole document needs at the current width.
     content: i32,
 }
@@ -936,32 +771,20 @@ impl State {
         self.last_copy.set((-1, -1));
         true
     }
-    fn fonts(&self, dpi: u32, client_height: i32) {
-        // Reserve a pixel so the control can display one complete line.
-        let limit = (client_height - 1).clamp(1, px(32, dpi));
-        let dpi_changed = self.dpi.replace(dpi) != dpi;
-        if self.font_height_limit.replace(limit) == limit && !dpi_changed {
+    // The font follows the DPI only. Sizing it from the current window height
+    // made content and window feed each other, so streaming updates bounced
+    // between one line and the whole work area.
+    fn fonts(&self, dpi: u32) {
+        if self.dpi.replace(dpi) == dpi {
             return;
         }
         unsafe {
-            if dpi_changed {
-                replace_font(self.hint.get(), &self.hint_font, new_font(px(12, dpi)));
-            }
-            let minimum = px(12, dpi).max(1);
-            let mut height = px(16, dpi).min(limit).max(minimum);
-            loop {
-                let font = new_font(height);
-                let line = font_line_height(self.body.get(), font, height);
-                if font.is_null() || line <= limit || height == minimum {
-                    self.line_height.set(line);
-                    self.font_px.set(height);
-                    replace_font(self.body.get(), &self.body_font, font);
-                    break;
-                }
-                DeleteObject(font);
-                height = ((i64::from(height) * i64::from(limit) / i64::from(line)) as i32)
-                    .clamp(minimum, height - 1);
-            }
+            replace_font(self.hint.get(), &self.hint_font, new_font(px(12, dpi)));
+            let height = px(16, dpi).max(1);
+            let font = new_font(height);
+            self.font_px.set(height);
+            self.line_height.set(font_line_height(self.body.get(), font, height));
+            replace_font(self.body.get(), &self.body_font, font);
         }
     }
 
@@ -1034,16 +857,13 @@ impl State {
 
     unsafe fn measure(&self, mut client: RECT, dpi: u32) -> MeasuredContent {
         let body = self.body.get();
-        if self.dpi.get() != dpi {
-            self.fonts(dpi, size(client).1);
-        }
+        self.fonts(dpi);
         client.bottom = (client.bottom - self.attribution.reserved(dpi)).max(0);
         let modes_top = self.modes.layout(client, dpi, self.hint_font.get());
         let area = self
             .languages
             .layout(client, dpi, self.hint_font.get(), modes_top);
         let (width, height) = size(area);
-        self.fonts(dpi, height);
         let line = self.line_height.get().max(1);
         let parts = self.parts(width, height, dpi, line);
         let (w, h) = size(parts.body);
@@ -1075,7 +895,6 @@ impl State {
         MeasuredContent {
             area,
             parts,
-            line,
             content,
         }
     }
@@ -1156,11 +975,13 @@ impl State {
             let maximum = (size(work).1 - border_h).max(1);
             let max_width = (size(work).0 - border_w).max(1);
             let source_space = self.attribution.reserved(dpi);
-            client.bottom =
+            let minimum =
                 (size(base).1 - border_h).clamp((source_space + 1).min(maximum), maximum);
-            // The width follows the same rule as the height below: start from
-            // the selection, grow until the content fits, and only overflow
-            // (with a scrollbar) once the work area itself is the cap.
+            client.bottom = maximum;
+            ShowScrollBar(body, SB_VERT, 0);
+            // The width starts from the selection, grows until the content
+            // fits, and only overflows (with a scrollbar) once the work area
+            // itself is the cap.
             let stamp = (self.revision.get(), dpi, self.font_px.get().max(1));
             let cached = self.natural_width.get();
             let natural = if (cached.0, cached.1, cached.2) == stamp {
@@ -1177,37 +998,34 @@ impl State {
             };
             // The mode switch has a fixed minimum width of its own.
             let natural = natural.max(self.modes.wanted_width(dpi, self.hint_font.get()));
+            // One quarter of the monitor plus the body padding: table columns
+            // are capped at the same width, so nothing needs more.
+            let natural = natural.min(
+                self.table_cap()
+                    .saturating_add(2 * px(12, dpi))
+                    .saturating_add(1),
+            );
             client.right = (size(base).0 - border_w)
                 .max(natural)
                 .clamp(1, max_width);
-            ShowScrollBar(body, SB_VERT, 0);
-            let mut measured = self.measure(client, dpi);
-            if measured.overflows() && client.bottom < maximum {
-                // The control reports the exact height its formatted content
-                // needs at this width, so one correction replaces row math.
-                let text_height = measured
-                    .content
-                    .saturating_add(1)
-                    .saturating_add(2 * px(12, dpi));
-                let header = client.bottom.saturating_sub(size(measured.area).1);
-                let candidate = self.parts(size(measured.area).0, text_height, dpi, measured.line);
-                let footer_loss = if candidate.hint.is_some() {
-                    px(20, dpi) + px(6, dpi)
-                } else {
-                    0
-                };
-                client.bottom = text_height
-                    .saturating_add(header)
-                    .saturating_add(footer_loss)
-                    .clamp(client.bottom, maximum);
-                measured = self.measure(client, dpi);
-                if measured.overflows() && client.bottom < maximum {
-                    // Fallback when formatting changes between the two sizes;
-                    // the window then scrolls.
-                    client.bottom = maximum;
-                    measured = self.measure(client, dpi);
-                }
-            }
+            // The height is probed once at the full work height: a control
+            // shorter than its content misreports what it needs, and a
+            // one-shot correction then jumped to the whole work area.
+            let probe = self.measure(client, dpi);
+            let header = maximum.saturating_sub(size(probe.area).1);
+            let footer = if probe.parts.hint.is_some() {
+                px(20, dpi) + px(6, dpi)
+            } else {
+                0
+            };
+            client.bottom = probe
+                .content
+                .saturating_add(1)
+                .saturating_add(2 * px(12, dpi))
+                .saturating_add(header)
+                .saturating_add(footer)
+                .clamp(minimum, maximum);
+            let measured = self.measure(client, dpi);
             let rect = fit_size(
                 base,
                 work,
@@ -1556,7 +1374,6 @@ mod tests {
                 let measured = MeasuredContent {
                     area,
                     parts: content_layout(221, height, dpi, line, None),
-                    line,
                     content: line,
                 };
                 assert_eq!(measured.overflows(), height < line);
@@ -1772,6 +1589,54 @@ mod tests {
             coords(fit_height(above, work, low_selection, 500)),
             (90, 1520, 600, 2020)
         );
+    }
+
+    #[test]
+    #[ignore = "opens a popup window; runs in CI to guard the streaming resize"]
+    fn streaming_updates_keep_the_popup_near_the_content() {
+        let anchor = rect(300, 300, 520, 336);
+        let Ok(popup) = ResultPopup::show(null_mut(), anchor, "probe", "", true) else {
+            return;
+        };
+        let frame = || unsafe {
+            let mut r: RECT = zeroed();
+            GetWindowRect(popup.state.hwnd.get(), &mut r);
+            (r.right - r.left, r.bottom - r.top)
+        };
+        let (work_height, monitor_width) = unsafe {
+            let monitor = MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST);
+            let mut mi: MONITORINFO = zeroed();
+            mi.cbSize = size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(monitor, &mut mi) != 0 {
+                (
+                    mi.rcWork.bottom - mi.rcWork.top,
+                    mi.rcMonitor.right - mi.rcMonitor.left,
+                )
+            } else {
+                (GetSystemMetrics(SM_CYSCREEN), GetSystemMetrics(SM_CXSCREEN))
+            }
+        };
+        let near_quarter = |(width, height): (i32, i32)| {
+            assert!(height < work_height, "window grew to {width}x{height}");
+            assert!(
+                width <= monitor_width / 4 + 100,
+                "window grew to {width}x{height}"
+            );
+        };
+        let mut text = String::new();
+        for _ in 1..=3 {
+            text.push_str("这是用于观察窗口尺寸变化的流式译文片段。");
+            popup.set_translation(text.clone(), TranslationSource::Online("在线".into()));
+            near_quarter(frame());
+        }
+        popup.set_local_preview("简短预览".into());
+        near_quarter(frame());
+        let mut table = String::from("| 名称 | 数值 | 说明 |\n| --- | --- | --- |\n");
+        for i in 0..6 {
+            table.push_str(&format!("| 项目 {i} | {i} | 一段说明文字 |\n"));
+        }
+        popup.set_translation(table, TranslationSource::Online("在线".into()));
+        near_quarter(frame());
     }
 
     #[test]

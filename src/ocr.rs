@@ -258,11 +258,17 @@ impl Worker {
         let profile = model_profile(lang)?;
         let engine = check_package(directory, &profile).map_err(Failure::Component)?;
         let job = Job::new()?;
+        let threads = format!(
+            "--numThread={}",
+            thread::available_parallelism()
+                .map(|n| (n.get() / 2).clamp(2, 4))
+                .unwrap_or(2)
+        );
         let mut child = Command::new(&engine)
             .current_dir(directory)
             .args([
                 "--ensureAscii=1",
-                "--numThread=2",
+                threads.as_str(),
                 "--doAngle=0",
                 "--mostAngle=0",
                 "--maxSideLen=2048",

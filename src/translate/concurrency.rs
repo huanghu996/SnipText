@@ -33,7 +33,7 @@ impl OnlineLimit {
     }
 
     fn set(&self, limit: u32) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let limit = limit.clamp(1, crate::config::MAX_ONLINE_CONCURRENCY);
         let increased = limit > state.limit;
         state.limit = limit;
@@ -43,7 +43,7 @@ impl OnlineLimit {
     }
 
     pub(super) fn acquire(&self, cancelled: &AtomicBool) -> Result<Permit<'_>, String> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if cancelled.load(Ordering::Acquire) {
                 return Err(CANCELLED.into());
@@ -57,7 +57,7 @@ impl OnlineLimit {
             (state, _) = self
                 .changed
                 .wait_timeout(state, Duration::from_millis(50))
-                .unwrap();
+                .unwrap_or_else(|e| e.into_inner());
         }
     }
 }
@@ -66,8 +66,8 @@ pub(super) struct Permit<'a>(&'a OnlineLimit);
 
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
-        let mut state = self.0.state.lock().unwrap();
-        state.active -= 1;
+        let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.active = state.active.saturating_sub(1);
         if state.active < state.limit {
             self.0.changed.notify_all();
         }

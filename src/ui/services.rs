@@ -13,20 +13,16 @@ use windows_sys::Win32::{
     UI::{Controls::EM_SETSEL, Input::KeyboardAndMouse::SetFocus, WindowsAndMessaging::*},
 };
 
-pub const SERVICE_LIST: usize = 515;
-const ADD_SERVICE: usize = 516;
-const REMOVE_SERVICE: usize = 517;
-const MOVE_SERVICE_UP: usize = 518;
-pub const MOVE_SERVICE_DOWN: usize = 519;
-pub const TEST_SERVICE: usize = 526;
-const NAME: usize = 246;
-const BASE: usize = 215;
-const MODEL: usize = 216;
-const KEY: usize = 217;
-pub(super) const HTTP_CONSENT: usize = 252;
-const ONLINE_HELP: usize = 253;
-const TEST_STATUS: usize = 254;
-pub(super) const THINKING: usize = 571;
+use super::ids::{
+    ADD_SERVICE, MOVE_SERVICE_UP, SERVICE_BASE as BASE, SERVICE_HTTP_CONSENT as HTTP_CONSENT_ID,
+    SERVICE_KEY as KEY, SERVICE_MODEL as MODEL, SERVICE_NAME as NAME,
+    SERVICE_ONLINE_HELP as ONLINE_HELP, SERVICE_TEST_STATUS as TEST_STATUS,
+    SERVICE_THINKING as THINKING_ID, REMOVE_SERVICE,
+};
+pub use super::ids::{MOVE_SERVICE_DOWN, SERVICE_LIST, TEST_SERVICE};
+
+pub(super) const HTTP_CONSENT: usize = HTTP_CONSENT_ID;
+pub(super) const THINKING: usize = THINKING_ID;
 
 struct Draft {
     service: OnlineService,

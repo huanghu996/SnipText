@@ -15,9 +15,11 @@ use windows_sys::Win32::{
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
-const BUTTON: usize = 527;
-const EDIT: usize = 210;
-const FEEDBACK: i32 = 569;
+use super::ids;
+
+const BUTTON: usize = ids::HOTKEY_BUTTON_BASE;
+const EDIT: usize = ids::HOTKEY_EDIT_BASE;
+const FEEDBACK: i32 = ids::FEEDBACK as i32;
 const RECORD_EVENT: u32 = WM_APP + 0x375;
 const TIMER: usize = 0x476;
 const CHECK: usize = 1;

@@ -75,6 +75,7 @@ struct Palette {
     text: COLORREF,
     text_secondary: COLORREF,
     divider: COLORREF,
+    nav_hover: COLORREF,
     selected: COLORREF,
     selected_text: COLORREF,
     accent: COLORREF,
@@ -107,6 +108,7 @@ impl Palette {
                     text,
                     text_secondary: GetSysColor(COLOR_GRAYTEXT),
                     divider: text,
+                    nav_hover: GetSysColor(COLOR_BTNFACE),
                     selected: GetSysColor(COLOR_HIGHLIGHT),
                     selected_text,
                     accent: selected_text,
@@ -131,6 +133,7 @@ impl Palette {
                 text,
                 text_secondary: rgb(100, 110, 124),
                 divider: rgb(210, 216, 225),
+                nav_hover: rgb(233, 237, 243),
                 selected: rgb(218, 232, 251),
                 selected_text: rgb(21, 57, 105),
                 accent: rgb(34, 99, 179),
@@ -343,7 +346,7 @@ impl Appearance {
         }
     }
 
-    pub fn draw_navigation(&self, item: &DRAWITEMSTRUCT) -> bool {
+    pub fn draw_navigation(&self, item: &DRAWITEMSTRUCT, hot: bool) -> bool {
         if item.CtlType != ODT_LISTBOX || item.hDC.is_null() {
             return false;
         }
@@ -374,6 +377,12 @@ impl Appearance {
                 let h = px(8, self.dpi);
                 let w = px(3, self.dpi).max(2);
                 RoundRect(dc, x, mid - h, x + w, mid + h, w, w);
+            } else if hot {
+                SelectObject(dc, GetStockObject(NULL_PEN));
+                SelectObject(dc, GetStockObject(DC_BRUSH));
+                SetDCBrushColor(dc, self.palette.nav_hover);
+                let curve = px(12, self.dpi);
+                RoundRect(dc, row.left, row.top, row.right, row.bottom, curve, curve);
             }
             // Read the native list's accessible string, including its real length.
             if item.itemID != u32::MAX {
@@ -616,21 +625,24 @@ mod tests {
                     },
                     ..zeroed()
                 };
-                assert!(style.draw_navigation(&item));
+                assert!(style.draw_navigation(&item, false));
                 let y = style.nav_height() / 2;
                 assert_eq!(GetPixel(dc, px(10, dpi), y), style.palette.accent);
                 assert_eq!(GetPixel(dc, px(50, dpi), y), style.palette.selected);
                 let focus_y = 2 * px(2, dpi);
                 let before: Vec<_> = (18..45).map(|x| GetPixel(dc, x, focus_y)).collect();
                 item.itemState |= ODS_FOCUS;
-                style.draw_navigation(&item);
+                style.draw_navigation(&item, false);
                 let after: Vec<_> = (18..45).map(|x| GetPixel(dc, x, focus_y)).collect();
                 assert_ne!(before, after);
                 item.itemState |= ODS_NOFOCUSRECT;
-                style.draw_navigation(&item);
+                style.draw_navigation(&item, false);
                 assert!((18..45)
                     .zip(before)
                     .all(|(x, expected)| GetPixel(dc, x, focus_y) == expected));
+                item.itemState = 0;
+                assert!(style.draw_navigation(&item, true));
+                assert_eq!(GetPixel(dc, px(50, dpi), y), style.palette.nav_hover);
             }
             SelectObject(dc, previous);
             DeleteObject(bitmap);

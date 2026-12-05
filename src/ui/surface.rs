@@ -41,6 +41,7 @@ impl Child {
 pub(super) struct Surface {
     style: RefCell<Appearance>,
     dpi: Cell<u32>,
+    nav_hot: Cell<Option<u32>>,
     pub loading_service: Cell<bool>,
     pub key_edited: Cell<bool>,
     pub http_consent: RefCell<Option<String>>,
@@ -53,6 +54,7 @@ impl Surface {
         Self {
             style: RefCell::new(Appearance::new(96)),
             dpi: Cell::new(96),
+            nav_hot: Cell::new(None),
             loading_service: Cell::new(false),
             key_edited: Cell::new(false),
             http_consent: RefCell::new(None),
@@ -115,9 +117,21 @@ impl Surface {
         );
     }
 
+    pub unsafe fn attach_nav(&self, hwnd: HWND) {
+        SetWindowSubclass(
+            hwnd,
+            Some(nav_list_proc),
+            1,
+            self as *const Self as usize,
+        );
+    }
+
     pub unsafe fn refresh(&self, hwnd: HWND, dpi: u32) {
         self.dpi.set(dpi);
         let old = self.style.replace(Appearance::new(dpi));
+        if let Some(color) = self.caption_color() {
+            super::set_caption_color(hwnd, color);
+        }
         for child in self.children.borrow().iter() {
             let font = self.style.borrow().font(child.role);
             SendMessageW(child.hwnd, WM_SETFONT, font as usize, 0);
@@ -171,11 +185,12 @@ unsafe extern "system" fn settings_surface_proc(
                 .borrow()
                 .paint_background(w as HDC, client, sidebar);
             let top = super::SETTINGS_FOOTER_TOP * surface.dpi.get() as i32 / 96;
+            let thickness = surface.dpi.get().div_ceil(96).max(1) as i32;
             let rule = RECT {
                 left: sidebar,
                 top,
                 right: client.right,
-                bottom: top + 1,
+                bottom: top + thickness,
             };
             surface.style.borrow().paint_rule(w as HDC, rule);
             return 1;
@@ -200,7 +215,8 @@ unsafe extern "system" fn settings_surface_proc(
         WM_DRAWITEM if l != 0 => {
             let item = &*(l as *const DRAWITEMSTRUCT);
             if w == SETTINGS_NAVIGATION {
-                if surface.style.borrow().draw_navigation(item) {
+                let hot = surface.nav_hot.get() == Some(item.itemID);
+                if surface.style.borrow().draw_navigation(item, hot) {
                     return 1;
                 }
             } else {
@@ -283,6 +299,62 @@ unsafe extern "system" fn push_button_proc(
         }
         WM_NCDESTROY => {
             RemoveWindowSubclass(hwnd, Some(push_button_proc), id);
+        }
+        _ => (),
+    }
+    DefSubclassProc(hwnd, message, w, l)
+}
+
+unsafe fn invalidate_nav_item(hwnd: HWND, index: u32) {
+    let mut rect: RECT = mem::zeroed();
+    if SendMessageW(hwnd, LB_GETITEMRECT, index as usize, &mut rect as *mut RECT as isize) >= 0 {
+        InvalidateRect(hwnd, &rect, 0);
+    }
+}
+
+unsafe extern "system" fn nav_list_proc(
+    hwnd: HWND,
+    message: u32,
+    w: WPARAM,
+    l: LPARAM,
+    id: usize,
+    data: usize,
+) -> LRESULT {
+    let surface = &*(data as *const Surface);
+    match message {
+        WM_MOUSEMOVE => {
+            let hit = SendMessageW(hwnd, LB_ITEMFROMPOINT, 0, l);
+            let next = if (hit >> 16) == 0 {
+                Some((hit & 0xffff) as u32)
+            } else {
+                None
+            };
+            let prev = surface.nav_hot.replace(next);
+            if prev != next {
+                if prev.is_none() && next.is_some() {
+                    let mut track = TRACKMOUSEEVENT {
+                        cbSize: mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    TrackMouseEvent(&mut track);
+                }
+                if let Some(old) = prev {
+                    invalidate_nav_item(hwnd, old);
+                }
+                if let Some(cur) = next {
+                    invalidate_nav_item(hwnd, cur);
+                }
+            }
+        }
+        WM_MOUSELEAVE => {
+            if let Some(old) = surface.nav_hot.replace(None) {
+                invalidate_nav_item(hwnd, old);
+            }
+        }
+        WM_NCDESTROY => {
+            RemoveWindowSubclass(hwnd, Some(nav_list_proc), id);
         }
         _ => (),
     }

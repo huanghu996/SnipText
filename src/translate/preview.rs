@@ -71,13 +71,13 @@ impl LocalPreview {
         std::thread::Builder::new()
             .name("local-translation".into())
             .spawn(move || {
-                let state = worker.state.lock().unwrap();
+                let state = worker.state.lock().unwrap_or_else(|e| e.into_inner());
                 let (state, _) = worker
                     .wake
                     .wait_timeout_while(state, delay.saturating_sub(scheduled.elapsed()), |state| {
                         !state.requested && !worker.cancelled()
                     })
-                    .unwrap();
+                    .unwrap_or_else(|e| e.into_inner());
                 drop(state);
                 if worker.cancelled() {
                     return;
@@ -86,7 +86,7 @@ impl LocalPreview {
                     local(&|| worker.cancelled())
                 }))
                 .unwrap_or_else(|_| Err("离线翻译工作线程已退出。".into()));
-                let mut state = worker.state.lock().unwrap();
+                let mut state = worker.state.lock().unwrap_or_else(|e| e.into_inner());
                 // When the normal fallback has already reached this engine, its
                 // waiting caller publishes the final result itself.
                 let preview = if !state.requested && !worker.cancelled() {
@@ -107,14 +107,14 @@ impl LocalPreview {
 
     /// The next engine in the user's order is local. Run it now or reuse the result.
     pub(super) fn result(&self) -> Result<String, String> {
-        let mut state = self.0.state.lock().unwrap();
+        let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
         state.requested = true;
         self.0.wake.notify_all();
         let state = self
             .0
             .wake
             .wait_while(state, |state| state.result.is_none() && !self.0.cancelled())
-            .unwrap();
+            .unwrap_or_else(|e| e.into_inner());
         if self.0.cancelled() {
             Err(CANCELLED.into())
         } else {
@@ -128,7 +128,7 @@ impl LocalPreview {
 
     pub fn cancel(&self) {
         // Hold the same mutex as the wait predicates to avoid losing a notification.
-        let _state = self.0.state.lock().unwrap();
+        let _state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
         self.0.stopped.store(true, Ordering::Release);
         self.0.wake.notify_all();
     }

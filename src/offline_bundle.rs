@@ -84,13 +84,13 @@ fn shared_repair(
     cancelled: &dyn Fn() -> bool,
     restore: impl FnOnce() -> Result<PathBuf, String> + Send + 'static,
 ) -> Result<PathBuf, String> {
-    let mut active = gate.lock().unwrap();
+    let mut active = gate.lock().unwrap_or_else(|e| e.into_inner());
     if cancelled() {
         return Err(crate::translate::CANCELLED.into());
     }
     let running = active
         .upgrade()
-        .filter(|repair| repair.result.lock().unwrap().is_none());
+        .filter(|repair| repair.result.lock().unwrap_or_else(|e| e.into_inner()).is_none());
     let repair = if let Some(active) = running {
         active
     } else {
@@ -101,7 +101,7 @@ fn shared_repair(
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(restore))
                     .unwrap_or_else(|_| Err(UNAVAILABLE.into()));
-                *worker.result.lock().unwrap() = Some(result);
+                *worker.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
                 worker.done.notify_all();
             })
             .map_err(|_| UNAVAILABLE)?;
@@ -109,7 +109,7 @@ fn shared_repair(
         repair
     };
     drop(active);
-    let mut result = repair.result.lock().unwrap();
+    let mut result = repair.result.lock().unwrap_or_else(|e| e.into_inner());
     loop {
         if cancelled() {
             return Err(crate::translate::CANCELLED.into());
@@ -120,7 +120,7 @@ fn shared_repair(
         (result, _) = repair
             .done
             .wait_timeout(result, Duration::from_millis(60))
-            .unwrap();
+            .unwrap_or_else(|e| e.into_inner());
     }
 }
 
