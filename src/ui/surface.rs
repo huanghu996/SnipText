@@ -9,7 +9,8 @@ use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
     UI::{
-        Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT},
+        Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, WM_MOUSELEAVE},
+        Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT},
         Shell::*,
         WindowsAndMessaging::*,
     },
@@ -20,6 +21,21 @@ pub(super) struct Child {
     pub rect: [i32; 4],
     pub role: TextRole,
     pub page: Option<SettingsPage>,
+    push: Option<bool>,
+    hot: Cell<bool>,
+}
+
+impl Child {
+    pub fn new(hwnd: HWND, rect: [i32; 4], role: TextRole, page: Option<SettingsPage>) -> Self {
+        Self {
+            hwnd,
+            rect,
+            role,
+            page,
+            push: None,
+            hot: Cell::new(false),
+        }
+    }
 }
 
 pub(super) struct Surface {
@@ -76,6 +92,27 @@ impl Surface {
         }
         let font = self.style.borrow().font(role);
         SendMessageW(hwnd, WM_SETFONT, font as usize, 0);
+    }
+
+    pub fn caption_color(&self) -> Option<COLORREF> {
+        self.style.borrow().caption_color()
+    }
+
+    pub unsafe fn mark_push(&self, hwnd: HWND, primary: bool) {
+        if let Some(child) = self
+            .children
+            .borrow_mut()
+            .iter_mut()
+            .find(|child| child.hwnd == hwnd)
+        {
+            child.push = Some(primary);
+        }
+        SetWindowSubclass(
+            hwnd,
+            Some(push_button_proc),
+            1,
+            self as *const Self as usize,
+        );
     }
 
     pub unsafe fn refresh(&self, hwnd: HWND, dpi: u32) {
@@ -160,13 +197,24 @@ unsafe extern "system" fn settings_surface_proc(
                 surface.style.borrow().nav_height() as u32;
             return 1;
         }
-        WM_DRAWITEM if w == SETTINGS_NAVIGATION && l != 0 => {
-            if surface
-                .style
-                .borrow()
-                .draw_navigation(&*(l as *const DRAWITEMSTRUCT))
-            {
-                return 1;
+        WM_DRAWITEM if l != 0 => {
+            let item = &*(l as *const DRAWITEMSTRUCT);
+            if w == SETTINGS_NAVIGATION {
+                if surface.style.borrow().draw_navigation(item) {
+                    return 1;
+                }
+            } else {
+                let button = surface
+                    .children
+                    .borrow()
+                    .iter()
+                    .find(|child| child.hwnd == item.hwndItem)
+                    .and_then(|child| child.push.map(|primary| (primary, child.hot.get())));
+                if let Some((primary, hot)) = button {
+                    if surface.style.borrow().draw_button(item, primary, hot) {
+                        return 1;
+                    }
+                }
             }
         }
         WM_THEMECHANGED | WM_SYSCOLORCHANGE | WM_SETTINGCHANGE => {
@@ -176,6 +224,65 @@ unsafe extern "system" fn settings_surface_proc(
         }
         WM_NCDESTROY => {
             RemoveWindowSubclass(hwnd, Some(settings_surface_proc), id);
+        }
+        _ => (),
+    }
+    DefSubclassProc(hwnd, message, w, l)
+}
+
+unsafe extern "system" fn push_button_proc(
+    hwnd: HWND,
+    message: u32,
+    w: WPARAM,
+    l: LPARAM,
+    id: usize,
+    data: usize,
+) -> LRESULT {
+    let surface = &*(data as *const Surface);
+    match message {
+        WM_MOUSEMOVE => {
+            if let Some(child) = surface
+                .children
+                .borrow()
+                .iter()
+                .find(|child| child.hwnd == hwnd)
+            {
+                if !child.hot.get() {
+                    child.hot.set(true);
+                    let mut track = TRACKMOUSEEVENT {
+                        cbSize: mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    TrackMouseEvent(&mut track);
+                    InvalidateRect(hwnd, ptr::null(), 0);
+                }
+            }
+        }
+        WM_MOUSELEAVE => {
+            if let Some(child) = surface
+                .children
+                .borrow()
+                .iter()
+                .find(|child| child.hwnd == hwnd)
+            {
+                child.hot.set(false);
+                InvalidateRect(hwnd, ptr::null(), 0);
+            }
+        }
+        WM_SHOWWINDOW if w == 0 => {
+            if let Some(child) = surface
+                .children
+                .borrow()
+                .iter()
+                .find(|child| child.hwnd == hwnd)
+            {
+                child.hot.set(false);
+            }
+        }
+        WM_NCDESTROY => {
+            RemoveWindowSubclass(hwnd, Some(push_button_proc), id);
         }
         _ => (),
     }

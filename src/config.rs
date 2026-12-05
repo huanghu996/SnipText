@@ -18,6 +18,8 @@ pub use services::{
 
 pub const ACTIONS: [&str; 3] = ["截图", "OCR 并复制", "截图翻译"];
 pub const MAX_ONLINE_CONCURRENCY: u32 = 8;
+pub const MIN_OCR_TIMEOUT_SECS: u32 = 5;
+pub const MAX_OCR_TIMEOUT_SECS: u32 = 120;
 pub const MAX_TRANSLATION_PROMPT_CHARS: usize = 2000;
 pub const LANGUAGES: [(&str, &str); 6] = [
     ("zh-Hans", "中英文（默认）"),
@@ -38,7 +40,11 @@ pub struct Config {
     pub screenshot_directory: Option<PathBuf>,
     pub language: String,
     pub ocr_auto_copy: bool,
-    pub ocr_prewarm: bool,
+    pub ocr_tables: bool,
+    #[serde(deserialize_with = "read_ocr_timeout")]
+    pub ocr_timeout_secs: u32,
+    pub warm_ocr: bool,
+    pub warm_tables: bool,
     pub offline: bool,
     pub stream_translation: bool,
     #[serde(deserialize_with = "read_translation_prompt")]
@@ -63,7 +69,10 @@ impl Default for Config {
             screenshot_directory: None,
             language: "zh-Hans".into(),
             ocr_auto_copy: true,
-            ocr_prewarm: false,
+            ocr_tables: true,
+            ocr_timeout_secs: 15,
+            warm_ocr: true,
+            warm_tables: true,
             offline: false,
             stream_translation: true,
             translation_system_prompt: String::new(),
@@ -85,6 +94,10 @@ fn previous_ui_language() -> String {
 
 fn read_preview_delay<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     u32::deserialize(d).map(|seconds| seconds.min(60))
+}
+
+fn read_ocr_timeout<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    u32::deserialize(d).map(|seconds| seconds.clamp(MIN_OCR_TIMEOUT_SECS, MAX_OCR_TIMEOUT_SECS))
 }
 
 fn read_translation_prompt<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
@@ -373,8 +386,9 @@ mod tests {
         assert_eq!(cfg.ui_language, "system");
         assert_eq!(cfg.local_preview_delay_secs, 3);
         assert_eq!(cfg.online_concurrency, 1);
-        assert!(!cfg.ocr_prewarm);
         assert!(cfg.ocr_auto_copy);
+        assert!(cfg.ocr_tables);
+        assert!(cfg.warm_ocr && cfg.warm_tables);
         assert!(cfg.stream_translation);
         assert!(cfg.translation_system_prompt.is_empty());
         let saved: Config = serde_json::from_str(r#"{"language":"en"}"#).unwrap();
@@ -382,8 +396,9 @@ mod tests {
         assert_eq!(saved.ui_language, "zh-Hans");
         assert_eq!(saved.local_preview_delay_secs, 3);
         assert_eq!(saved.online_concurrency, 1);
-        assert!(!saved.ocr_prewarm);
         assert!(saved.ocr_auto_copy);
+        assert!(saved.ocr_tables);
+        assert!(saved.warm_ocr && saved.warm_tables);
         assert!(saved.stream_translation);
         assert!(saved.translation_system_prompt.is_empty());
         cfg.translation_system_prompt = "Use formal wording.\nKeep names as-is.".into();
@@ -406,9 +421,9 @@ mod tests {
         cfg.ocr_auto_copy = false;
         assert!(!decode(&serde_json::to_vec(&cfg).unwrap()).unwrap().ocr_auto_copy);
         cfg.ocr_auto_copy = true;
-        cfg.ocr_prewarm = true;
-        assert!(decode(&serde_json::to_vec(&cfg).unwrap()).unwrap().ocr_prewarm);
-        cfg.ocr_prewarm = false;
+        cfg.ocr_tables = false;
+        assert!(!decode(&serde_json::to_vec(&cfg).unwrap()).unwrap().ocr_tables);
+        cfg.ocr_tables = true;
         for (input, expected) in [(-3, 1), (0, 1), (1, 1), (4, 4), (8, 8), (60, 8)] {
             let loaded = decode(format!(r#"{{"online_concurrency":{input}}}"#).as_bytes()).unwrap();
             assert_eq!(loaded.online_concurrency, expected);
@@ -423,6 +438,11 @@ mod tests {
             let cfg =
                 decode(format!(r#"{{"local_preview_delay_secs":{input}}}"#).as_bytes()).unwrap();
             assert_eq!(cfg.local_preview_delay_secs, expected);
+        }
+        for (input, expected) in [(0, 5), (15, 15), (120, 120), (600, 120)] {
+            let cfg =
+                decode(format!(r#"{{"ocr_timeout_secs":{input}}}"#).as_bytes()).unwrap();
+            assert_eq!(cfg.ocr_timeout_secs, expected);
         }
         cfg.ui_language = "ja".into();
         let restored = decode(&serde_json::to_vec(&cfg).unwrap()).unwrap();

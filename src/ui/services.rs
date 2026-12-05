@@ -144,6 +144,7 @@ impl ServiceEditor {
             [369, 336, 299, 44],
             0,
         );
+        form.mark_hint(online_help);
         let http_consent = form.checkbox(
             "允许向此地址明文发送文字和密钥",
             HTTP_CONSENT,
@@ -160,7 +161,7 @@ impl ServiceEditor {
             0,
         );
         let local_title = form.title("本地英译中", [369, 186, 299, 28], TextRole::Section);
-        let local_help = form.label(
+        let local_help = form.hint(
             "在这台电脑上将英语译成简体中文。无需网络或密钥。默认最后尝试，也可以上移优先使用。",
             [369, 226, 299, 114],
         );

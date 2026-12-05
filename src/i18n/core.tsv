@@ -23,6 +23,8 @@
 文件校验通过，正在用内置样图试读…	檔案驗證通過，正在試讀內建範例圖片…	Files verified. Reading a built-in test image…	ファイルの検証に成功しました。内蔵のサンプル画像を読み取り中…
 样图识别成功，引擎可以正常运行。	成功辨識範例圖片，引擎運作正常。	Test image read successfully. The OCR engine works.	サンプル画像を認識できました。エンジンは正常です。
 组件文件未变更，沿用已通过的校验和样图试读。	元件檔案未變更，沿用先前的驗證及試讀結果。	Files are unchanged. Reused the previous checksum and sample test results.	ファイルに変更はありません。前回の検証と試読の結果を使用しました。
+表格模型：已安装。	表格模型：已安裝。	The table model is installed.	表モデルはインストール済みです。
+表格模型：未安装，表格识别将跳过。	表格模型：未安裝，表格辨識將略過。	The table model is not installed. Table recognition will be skipped.	表モデルが未インストールのため、表の認識はスキップされます。
 组件正常，本次无需修复。	元件運作正常，本次無需修復。	All components passed. No repairs were needed.	すべて正常です。修復は不要でした。
 组件文件缺失或无法读取：{0}	元件檔案遺失或無法讀取：{0}	Missing or unreadable component file: {0}	コンポーネントファイルがないか、読み取れません：{0}
 已改用本机通过检查的组件。	已改用這台電腦上通過檢查的元件。	Switched to a verified copy already on this computer.	この PC 上の検証済みのコピーに切り替えました。

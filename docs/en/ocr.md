@@ -14,6 +14,19 @@ When it finishes:
 
 If you copy something else while recognition is running, SnipText won't overwrite it, and the result window tells you so.
 
+## Tables
+
+When the selection contains a table, the rows and columns are preserved and the result is written as a Markdown table. Tables without drawn border lines work too. Translation only translates the text inside the cells and keeps the structure, so pasting into a Markdown-aware editor reproduces the table.
+
+```markdown
+| Name | Qty | Price |
+| --- | --- | --- |
+| Apple | 12 | 3.50 |
+| Pear | 7 | 2.20 |
+```
+
+On a laptop with limited performance, clear "Recognize tables and output Markdown tables" on the "Text recognition" page of the settings and save. The table model is then never loaded, which uses less memory, and results come out as plain text.
+
 ## Turning off automatic copying
 
 If you don't want results to replace your clipboard, clear "Copy recognized text automatically" on the "Text recognition" page of the settings and save. Results then only appear in the result window, and you click "Copy text" when you need them.

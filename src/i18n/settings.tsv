@@ -101,8 +101,13 @@ GitHub 更新仓库	GitHub 更新儲存庫	Update repository	更新先リポジ�
 中	中	Medium	中
 高	高	High	高
 跟随服务	依服務設定	Service default	サービスの設定に従う
-后台预先加载识别引擎，加快识别	在背景預先載入辨識引擎，加快辨識	Preload the OCR engine in the background for faster recognition	認識エンジンをバックグラウンドで事前に読み込み、認識を高速化
-会常驻一个识别进程，多占用一些内存。	會常駐一個辨識程序，多佔用一些記憶體。	Keeps one OCR process running, which uses some extra memory.	認識プロセスが常駐するため、メモリを少し多く使用します。
+热启动	熱啟動	Warm start	ウォームスタート
+勾选的组件会在后台预先加载，识别更快，但会多占用内存。	勾選的元件會在背景預先載入，辨識更快，但會多佔用記憶體。	Checked components load in the background for faster recognition, at the cost of some memory.	チェックしたコンポーネントをバックグラウンドで事前に読み込み、認識を高速化します（メモリを少し多く使用します）。
+OCR引擎	OCR引擎	OCR engine	OCR エンジン
+表格模型	表格模型	Table model	表モデル
+识别表格并输出 Markdown 表格	辨識表格並輸出 Markdown 表格	Recognize tables and output Markdown tables	表を認識して Markdown 表として出力
+关闭后不加载对应的模型，占用更少内存。	關閉後不載入對應的模型，佔用更少記憶體。	Turning a feature off skips its model and uses less memory.	オフにした機能のモデルは読み込まず、メモリ使用量を抑えます。
+识别超时（秒）	辨識逾時（秒）	Recognition timeout (s)	認識タイムアウト（秒）
 识别后自动复制文字	辨識後自動複製文字	Copy recognized text automatically	認識した文字を自動でコピー
 系统提示词（可选）	系統提示詞（選填）	System prompt (optional)	システムプロンプト（任意）
 仅用于在线翻译，留空则用内置提示词	僅用於線上翻譯，留空則使用內建提示詞	Online translation only; leave blank to use the built-in prompt	オンライン翻訳のみに使用。空欄の場合は組み込みのプロンプトを使用します。

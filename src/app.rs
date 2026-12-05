@@ -40,8 +40,10 @@ enum Event {
     OcrHealth(bool, Result<(), String>),
     ServiceTested(Arc<AtomicBool>, Result<(), String>),
     Saved(Result<(), String>),
-    Recognized(u64, Option<u32>, String, Result<String, String>),
+    Recognized(u64, Option<u32>, String, Result<(String, ocr::Mode), String>),
     PopupLanguagesChanged(usize, usize),
+    PopupOcrMode(usize, usize),
+    ModeRecognized(u64, u64, Result<(String, ocr::Mode), String>),
     PopupClosed(usize),
     TranslationPreview(u64, Arc<AtomicBool>, String),
     TranslationPartial(u64, Arc<AtomicBool>, String, translate::TranslationSource),
@@ -70,6 +72,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_TIMER if w == 1 => send(Event::ScheduledUpdate),
         ui::SHOW_SETTINGS => send(Event::Settings),
         crate::ocr_popup::LANGUAGE_CHANGED => send(Event::PopupLanguagesChanged(w, l as usize)),
+        crate::ocr_popup::OCR_MODE_CHANGED => {
+            crate::ocr_health::log(&format!("mode-switch: proc got {w} {l}"));
+            send(Event::PopupOcrMode(w, l as usize))
+        }
         crate::ocr_popup::POPUP_CLOSED => send(Event::PopupClosed(w)),
         ui::TRAY_MSG if l as u32 == WM_LBUTTONDBLCLK => send(Event::Settings),
         ui::TRAY_MSG if l as u32 == WM_RBUTTONUP || l as u32 == WM_CONTEXTMENU => send(Event::Tray),
@@ -152,6 +158,13 @@ struct App {
     service_test_running: bool,
     pending_service_test: Option<(Arc<AtomicBool>, config::OnlineService, String, String)>,
     result_popup: Option<(u64, ResultPopup)>,
+    // The selection image behind the result popup, kept so the mode switch
+    // can re-run recognition without asking for another capture.
+    ocr_input: Option<(u64, capture::Crop, String)>,
+    mode_busy: bool,
+    mode_seq: u64,
+    mode_cancel: Option<Arc<AtomicBool>>,
+    pending_mode: Option<(u64, ocr::Mode)>,
     pending_translation: Option<TranslationRequest>,
     local_preview: Option<translate::LocalPreview>,
     stream_shown: Option<u64>,
@@ -183,13 +196,15 @@ impl App {
         }
         self.notify(text);
     }
-    // The background engine follows the saved setting, but only once the
-    // components have passed a check, and never while they are being repaired
-    // or the program is being updated.
+    // The background models follow the saved warm-start settings, but only
+    // once the components have passed a check, and never while they are being
+    // repaired or the program is being updated.
     fn sync_ocr_prewarm(&self) {
-        let keep =
-            self.cfg.ocr_prewarm && self.ocr_ready && !self.ocr_checking && !self.installing;
-        ocr::prewarm(keep.then_some(self.cfg.language.as_str()));
+        let ready = self.ocr_ready && !self.ocr_checking && !self.installing;
+        ocr::prewarm(ocr::Warm {
+            language: (ready && self.cfg.warm_ocr).then(|| self.cfg.language.clone()),
+            tables: ready && self.cfg.warm_tables && self.cfg.ocr_tables,
+        });
     }
     fn settings(&mut self) {
         if let Some(s) = &self.settings {
@@ -286,6 +301,7 @@ impl App {
         }
         self.cfg = cfg;
         self.sync_ocr_prewarm();
+        crate::table::configure(self.cfg.ocr_tables);
         translate::set_online_concurrency(self.cfg.online_concurrency);
         self.run_pending_translation();
         crate::i18n::apply(&self.cfg.ui_language);
@@ -327,6 +343,9 @@ impl App {
         self.cancel_local_preview();
         self.result_popup.take();
         self.pending_translation.take();
+        self.cancel_mode_recognition();
+        self.ocr_input = None;
+        self.pending_mode = None;
         let selection = if index == 0 {
             let [copy, cancel, save, ocr, translate] = self.cfg.toolbar_buttons;
             capture::select_with_toolbar(&capture::ToolbarOptions {
@@ -408,8 +427,10 @@ impl App {
         }
         self.busy = true;
         let lang = self.cfg.language.clone();
+        let timeout = std::time::Duration::from_secs(u64::from(self.cfg.ocr_timeout_secs));
+        self.ocr_input = Some((token, crop.clone(), lang.clone()));
         thread::spawn(move || {
-            let result = ocr::recognize(&crop, &lang);
+            let result = ocr::recognize(&crop, &lang, timeout, None, None);
             send(Event::Recognized(
                 token,
                 clipboard_at_selection,
@@ -424,10 +445,17 @@ impl App {
             .filter(|(id, popup)| *id == token && popup.is_open())
             .map(|(_, popup)| popup)
     }
-    fn translate_recognized_text(&mut self, token: u64, source: String, ocr_language: &str) {
+    fn translate_recognized_text(
+        &mut self,
+        token: u64,
+        source: String,
+        ocr_language: &str,
+        mode: ocr::Mode,
+    ) {
         let Some(popup) = self.active_popup(token) else {
             return;
         };
+        popup.set_ocr_mode(mode);
         popup.set_language_pair(translate::LanguagePair::detect_for_ocr(
             &source,
             ocr_language,
@@ -469,10 +497,15 @@ impl App {
         }
     }
 
-    fn finish_ocr(&self, token: u64, expected: u32, result: Result<String, String>) {
+    fn finish_ocr(&self, token: u64, expected: u32, result: Result<(String, ocr::Mode), String>) {
         let popup = self.active_popup(token);
         let text = match result {
-            Ok(text) => text,
+            Ok((text, mode)) => {
+                if let Some(popup) = popup {
+                    popup.set_ocr_mode(mode);
+                }
+                text
+            }
             Err(error) => {
                 if let Some(popup) = popup {
                     popup.set_text(&crate::i18n::message(&error));
@@ -507,6 +540,127 @@ impl App {
             }
         } else if self.result_popup.is_none() {
             self.report(notice.unwrap_or("识别文字已复制。"));
+        }
+    }
+    // The popup's mode switch re-runs the kept selection under one model.
+    fn popup_mode_changed(&mut self, identity: usize, index: usize) {
+        let Some(mode) = ocr::Mode::from_index(index) else {
+            crate::ocr_health::log("mode-switch: bad index");
+            return;
+        };
+        // The popup posts its identity, like the language change event.
+        let Some((token, popup)) = self.result_popup.as_ref() else {
+            crate::ocr_health::log("mode-switch: no result popup");
+            return;
+        };
+        crate::ocr_health::log(&format!(
+            "mode-switch: identity {identity} popup {} open {}",
+            popup.identity(),
+            popup.is_open()
+        ));
+        if popup.identity() != identity || !popup.is_open() {
+            return;
+        }
+        let token = *token;
+        if !self
+            .ocr_input
+            .as_ref()
+            .is_some_and(|(input, ..)| *input == token)
+        {
+            crate::ocr_health::log("mode-switch: no saved crop");
+            return;
+        }
+        if self.mode_busy {
+            // The newest request wins: stop the superseded one and start the
+            // new mode as soon as it has stepped down.
+            crate::ocr_health::log("mode-switch: busy, superseding");
+            self.cancel_mode_recognition();
+            self.pending_mode = Some((token, mode));
+            return;
+        }
+        self.start_mode_recognition(token, mode);
+    }
+    fn cancel_mode_recognition(&mut self) {
+        if let Some(flag) = self.mode_cancel.take() {
+            crate::ocr_health::log("mode-switch: cancel");
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+    fn start_mode_recognition(&mut self, token: u64, mode: ocr::Mode) {
+        let Some((_, crop, lang)) = self.ocr_input.clone() else {
+            crate::ocr_health::log("mode-switch: start without crop");
+            return;
+        };
+        crate::ocr_health::log(&format!("mode-switch: start token {token} mode {mode:?}"));
+        self.mode_busy = true;
+        self.mode_seq = self.mode_seq.wrapping_add(1);
+        let seq = self.mode_seq;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.mode_cancel = Some(Arc::clone(&cancel));
+        if let Some(popup) = self.active_popup(token) {
+            popup.set_text(crate::i18n::tr("正在识别选区文字…"));
+        }
+        let timeout = std::time::Duration::from_secs(u64::from(self.cfg.ocr_timeout_secs));
+        thread::spawn(move || {
+            let result = ocr::recognize(&crop, &lang, timeout, Some(mode), Some(cancel.as_ref()));
+            send(Event::ModeRecognized(token, seq, result));
+        });
+    }
+    fn mode_recognized(&mut self, token: u64, seq: u64, out: Result<(String, ocr::Mode), String>) {
+        self.mode_busy = false;
+        self.mode_cancel = None;
+        crate::ocr_health::log(&format!(
+            "mode-switch: done seq {seq}/{} popup {} pending {} result {}",
+            self.mode_seq,
+            self.active_popup(token).is_some(),
+            self.pending_mode.is_some(),
+            match &out {
+                Ok((text, mode)) => format!("{mode:?} len {}", text.chars().count()),
+                Err(error) => format!("err {error}"),
+            }
+        ));
+        // A superseded result never touches the popup; the queued mode runs next.
+        if seq == self.mode_seq && self.pending_mode.is_none() && self.active_popup(token).is_some()
+        {
+            match out {
+                Ok((text, mode)) => {
+                    if let Some(popup) = self.active_popup(token) {
+                        popup.set_ocr_mode(mode);
+                    }
+                    let translate = self
+                        .result_popup
+                        .as_ref()
+                        .is_some_and(|(id, popup)| *id == token && popup.is_translate());
+                    if translate {
+                        let language = self
+                            .ocr_input
+                            .as_ref()
+                            .filter(|(input, ..)| *input == token)
+                            .map(|(_, _, lang)| lang.clone())
+                            .unwrap_or_default();
+                        self.translate_recognized_text(token, text, &language, mode);
+                    } else if let Some(popup) = self.active_popup(token) {
+                        let source: Arc<str> = text.into();
+                        popup.set_source(Arc::clone(&source));
+                        popup.set_text(&source);
+                    }
+                }
+                Err(error) => {
+                    if let Some(popup) = self.active_popup(token) {
+                        popup.set_text(&crate::i18n::message(&error));
+                    }
+                }
+            }
+        }
+        if let Some((token, mode)) = self.pending_mode.take() {
+            if self.active_popup(token).is_some()
+                && self
+                    .ocr_input
+                    .as_ref()
+                    .is_some_and(|(input, ..)| *input == token)
+            {
+                self.start_mode_recognition(token, mode);
+            }
         }
     }
     fn run_pending_translation(&mut self) {
@@ -672,6 +826,11 @@ impl App {
                     if let Err(error) = s.service_command(id) {
                         ui::set_message(s.feedback, &error);
                     }
+                }
+            }
+            ui::OCR_TABLES => {
+                if let Some(s) = &self.settings {
+                    s.sync_warm_options();
                 }
             }
             ui::MENU_REPAIR_OCR => self.check_ocr(true),
@@ -943,7 +1102,9 @@ impl App {
                     self.finish_ocr(token, expected, out);
                 } else {
                     match out {
-                        Ok(source) => self.translate_recognized_text(token, source, &language),
+                        Ok((source, mode)) => {
+                            self.translate_recognized_text(token, source, &language, mode)
+                        }
                         Err(error) => {
                             if let Some(popup) = self.active_popup(token) {
                                 popup.set_text(&crate::i18n::message(&error));
@@ -952,6 +1113,8 @@ impl App {
                     }
                 }
             }
+            Event::PopupOcrMode(identity, index) => self.popup_mode_changed(identity, index),
+            Event::ModeRecognized(token, seq, out) => self.mode_recognized(token, seq, out),
             Event::PopupLanguagesChanged(identity, revision) => {
                 if let Some((token, popup)) = &self.result_popup {
                     if popup.identity() == identity && popup.language_revision() == revision {
@@ -967,6 +1130,9 @@ impl App {
                 {
                     self.cancel_local_preview();
                     self.pending_translation.take();
+                    self.cancel_mode_recognition();
+                    self.ocr_input = None;
+                    self.pending_mode = None;
                 }
             }
             Event::TranslationPreview(token, cancelled, text) => {
@@ -1044,6 +1210,7 @@ pub fn run() -> Result<(), String> {
             Err(e) => (Config::default(), false, e),
         };
         crate::i18n::apply(&cfg.ui_language);
+        crate::table::configure(cfg.ocr_tables);
         translate::set_online_concurrency(cfg.online_concurrency);
         let mut app = App {
             hwnd,
@@ -1054,6 +1221,11 @@ pub fn run() -> Result<(), String> {
             service_test_running: false,
             pending_service_test: None,
             result_popup: None,
+            ocr_input: None,
+            mode_busy: false,
+            mode_seq: 0,
+            mode_cancel: None,
+            pending_mode: None,
             pending_translation: None,
             local_preview: None,
             stream_shown: None,

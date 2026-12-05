@@ -1,7 +1,7 @@
-//! Optional background engine. With prewarming on, a RapidOCR-json process
-//! loads the models for the selected language ahead of time and stays loaded
-//! between captures, so a shortcut no longer pays for process start-up and
-//! model loading.
+//! Optional background components. With warm start on, a RapidOCR-json
+//! process loads the models for the selected language ahead of time and stays
+//! loaded between captures, and the table model loads into the shared ONNX
+//! Runtime, so a shortcut no longer pays for any of it.
 
 use super::{Worker, TIMEOUT};
 use std::{
@@ -11,21 +11,32 @@ use std::{
     time::Instant,
 };
 
+/// The components to keep loaded, each chosen independently.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Warm {
+    pub language: Option<String>,
+    pub tables: bool,
+}
+
 struct State {
-    // The language to keep loaded, or `None` when prewarming is off.
-    target: Option<String>,
-    // Changes whenever the target does, so a start begun for an earlier
-    // target discards its engine.
+    prefs: Warm,
+    // Changes whenever the prefs do, so work begun for earlier prefs discards
+    // its result instead of storing it.
     generation: u64,
-    starting: bool,
+    worker_starting: bool,
     ready: Option<Worker>,
+    models_loading: bool,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
-    target: None,
+    prefs: Warm {
+        language: None,
+        tables: false,
+    },
     generation: 0,
-    starting: false,
+    worker_starting: false,
     ready: None,
+    models_loading: false,
 });
 static CHANGED: Condvar = Condvar::new();
 
@@ -33,60 +44,85 @@ fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub(super) fn configure(language: Option<&str>) {
-    let mut state = state();
-    if state.target.as_deref() == language {
+pub(super) fn configure(prefs: Warm) {
+    let drop_tables = {
+        let mut state = state();
+        if state.prefs == prefs {
+            start(&mut state);
+            return;
+        }
+        let drop_tables = state.prefs.tables && !prefs.tables;
+        state.prefs = prefs;
+        state.generation = state.generation.wrapping_add(1);
+        state.worker_starting = false;
+        state.models_loading = false;
+        let previous = state.ready.take();
         start(&mut state);
-        return;
+        CHANGED.notify_all();
+        drop(previous);
+        drop_tables
+    };
+    // Releasing a session may take a moment, so it happens outside the lock.
+    if drop_tables {
+        crate::table::release();
     }
-    state.target = language.map(Into::into);
-    state.generation = state.generation.wrapping_add(1);
-    state.starting = false;
-    let previous = state.ready.take();
-    start(&mut state);
-    CHANGED.notify_all();
-    drop(state);
-    drop(previous);
 }
 
 fn start(state: &mut State) {
-    let Some(lang) = state.target.clone() else {
-        return;
-    };
-    if state.starting || state.ready.is_some() {
-        return;
-    }
-    state.starting = true;
-    let generation = state.generation;
-    thread::spawn(move || {
-        let started = crate::ocr_health::engine(None).and_then(|directory| {
-            let mut worker = Worker::spawn(&directory, &lang).map_err(String::from)?;
-            worker
-                .wait_ready(Instant::now() + TIMEOUT)
-                .map_err(String::from)?;
-            Ok(worker)
+    if state.prefs.language.is_some() && !state.worker_starting && state.ready.is_none() {
+        state.worker_starting = true;
+        let lang = state.prefs.language.clone().expect("a language is selected");
+        let generation = state.generation;
+        thread::spawn(move || {
+            let started = crate::ocr_health::engine(None).and_then(|directory| {
+                let mut worker = Worker::spawn(&directory, &lang).map_err(String::from)?;
+                worker
+                    .wait_ready(Instant::now() + TIMEOUT)
+                    .map_err(String::from)?;
+                Ok(worker)
+            });
+            let mut state = self::state();
+            if state.generation != generation {
+                drop(state);
+                return;
+            }
+            state.worker_starting = false;
+            match started {
+                Ok(worker) => state.ready = Some(worker),
+                // Captures fall back to starting an engine themselves, which
+                // also runs the usual repair path.
+                Err(error) => super::log(&format!("OCR prewarm: {error}")),
+            }
+            CHANGED.notify_all();
         });
-        let mut state = self::state();
-        if state.generation != generation {
-            drop(state);
-            return;
-        }
-        state.starting = false;
-        match started {
-            Ok(worker) => state.ready = Some(worker),
-            // Captures fall back to starting an engine themselves, which also
-            // runs the usual repair path.
-            Err(error) => super::log(&format!("OCR prewarm: {error}")),
-        }
-        CHANGED.notify_all();
-    });
+    }
+    if state.prefs.tables && !state.models_loading {
+        state.models_loading = true;
+        let prefs = state.prefs.clone();
+        let generation = state.generation;
+        thread::spawn(move || {
+            match crate::ocr_health::engine(None) {
+                Ok(directory) => {
+                    if prefs.tables {
+                        crate::table::prewarm(&directory);
+                    }
+                }
+                Err(error) => super::log(&format!("model prewarm: {error}")),
+            }
+            let mut state = self::state();
+            if state.generation == generation {
+                state.models_loading = false;
+            }
+            CHANGED.notify_all();
+        });
+    }
 }
 
 /// Takes the loaded engine for `lang` in `directory`, waiting for one that is
 /// still loading. `None` means the caller should start its own.
 pub(super) fn take(directory: &Path, lang: &str, deadline: Instant) -> Option<Worker> {
     let mut state = state();
-    if state.target.as_deref() != Some(lang) {
+    if state.prefs.language.as_deref() != Some(lang) {
         return None;
     }
     loop {
@@ -101,7 +137,8 @@ pub(super) fn take(directory: &Path, lang: &str, deadline: Instant) -> Option<Wo
             return None;
         }
         let now = Instant::now();
-        if !state.starting || state.target.as_deref() != Some(lang) || now >= deadline {
+        if !state.worker_starting || state.prefs.language.as_deref() != Some(lang) || now >= deadline
+        {
             return None;
         }
         state = CHANGED
@@ -115,9 +152,9 @@ pub(super) fn take(directory: &Path, lang: &str, deadline: Instant) -> Option<Wo
 pub(super) fn finish(worker: Worker, clean: bool) {
     let mut state = state();
     let keep = clean
-        && !state.starting
+        && !state.worker_starting
         && state.ready.is_none()
-        && state.target.as_deref() == Some(worker.lang.as_str());
+        && state.prefs.language.as_deref() == Some(worker.lang.as_str());
     if keep {
         state.ready = Some(worker);
         return;
@@ -151,22 +188,25 @@ mod tests {
         worker.wait_ready(Instant::now() + TIMEOUT).unwrap();
         {
             let mut state = state();
-            state.target = Some("en".into());
+            state.prefs.language = Some("en".into());
             state.ready = Some(worker);
         }
         let deadline = Instant::now() + TIMEOUT;
         for _ in 0..3 {
             let mut worker = take(&directory, "en", deadline).expect("loaded engine");
             let started = Instant::now();
-            let text = worker.read(&crop, deadline).unwrap();
-            assert_eq!(text, "Screen capture\nPortable text");
+            let blocks = worker.read(&crop, deadline).unwrap();
+            assert_eq!(
+                crate::ocr::join_blocks(blocks).unwrap(),
+                "Screen capture\nPortable text"
+            );
             assert!(started.elapsed() < Duration::from_secs(10));
             finish(worker, true);
         }
         // Another language is never served by the English engine.
         assert!(take(&directory, "ja", Instant::now()).is_none());
-        configure(None);
+        configure(Warm::default());
         let state = state();
-        assert!(state.ready.is_none() && state.target.is_none());
+        assert!(state.ready.is_none() && state.prefs.language.is_none());
     }
 }

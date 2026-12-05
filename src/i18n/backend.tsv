@@ -33,7 +33,7 @@
 离线组件返回了无效文本。	離線元件傳回了無效文字。	The offline component returned invalid text.	オフライン翻訳コンポーネントから無効なテキストが返されました。
 离线组件没有返回译文。	離線元件沒有傳回譯文。	The offline component returned no translation.	オフライン翻訳コンポーネントから訳文が返されませんでした。
 选区里没有识别到文字。请尝试只框选需要的段落。	選取範圍內沒有辨識到文字。請嘗試只框選需要的段落。	No text was recognized in the selection. Try selecting just the passage you need.	選択範囲から文字を認識できませんでした。必要な段落だけを選択してください。
-OCR 超时，已结束本次识别。请缩小选区后重试。	OCR 逾時，已結束本次辨識。請縮小選取範圍後重試。	OCR timed out and was stopped. Select a smaller area and try again.	文字認識がタイムアウトしたため停止しました。範囲を小さくしてやり直してください。
+OCR 超时，已结束本次识别。请缩小选区或调高识别超时后重试。	OCR 逾時，已結束本次辨識。請縮小選取範圍或調高辨識逾時後重試。	OCR timed out and was stopped. Select a smaller area or raise the recognition timeout and try again.	文字認識がタイムアウトしたため停止しました。範囲を小さくするか、認識タイムアウトを延ばしてやり直してください。
 未能识别这张截图。请重新框选文字后再试。	未能辨識這張截圖。請重新框選文字後再試。	Could not recognize text in this screenshot. Select the text again.	このスクリーンショットの文字を認識できませんでした。文字の範囲を選択し直してください。
 截图像素数据无效。	截圖像素資料無效。	The screenshot contains invalid pixel data.	スクリーンショットの画像データが無効です。
 无法启动离线 OCR 引擎 {0}。系统错误：{1}	無法啟動離線 OCR 引擎 {0}。系統錯誤：{1}	Could not start the offline OCR engine {0}. System error: {1}	オフライン OCR エンジン {0} を起動できませんでした。システムエラー：{1}

@@ -27,6 +27,8 @@ cargo build --locked --release
 - HDR 截图：需要支持 HDR 的显卡和显示器，运行 `cargo test --release live_fp16_monitor -- --ignored --nocapture`。
 - 从公网下载并修复识别组件。
 
+表格模型测试需要先运行 `scripts/prepare-table.ps1` 准备组件，再运行 `cargo test real_model -- --ignored --nocapture`。
+
 更新的安装、回滚和防篡改检查用 `scripts/test-update-helper.ps1`。
 
 ## 自动测试
@@ -42,6 +44,7 @@ cargo build --locked --release
 ```powershell
 cargo build --locked --release
 .\scripts\prepare-ocr.ps1
+.\scripts\prepare-table.ps1
 .\scripts\package-ocr.ps1
 .\scripts\prepare-offline.ps1
 Copy-Item target\release\sniptext.exe dist\SnipText.exe -Force

@@ -9,7 +9,7 @@ SnipText is a screenshot, **text recognition (OCR)** and **translation** tool fo
 Highlights:
 
 - **Screenshots**: click twice or drag to select, select across monitors, copy as image, save as PNG, automatic HDR conversion
-- **Text recognition**: works offline, mixed Chinese and English, Traditional Chinese, Japanese, Korean, Russian, copies the result automatically
+- **Text recognition**: works offline, mixed Chinese and English, Traditional Chinese, Japanese, Korean, Russian, copies the result automatically; tables come out as Markdown tables
 - **Translation**: built-in offline English-to-Chinese, any Chat Completions–compatible online service, multiple services tried in order
 
 ## Installation

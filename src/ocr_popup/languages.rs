@@ -1,7 +1,13 @@
 use super::*;
 use crate::translate::{Language, LanguagePair};
+use crate::ui::appearance::fluent_button_colors;
+use windows_sys::Win32::UI::Controls::{
+    DRAWITEMSTRUCT, ODS_DISABLED, ODS_SELECTED, ODT_BUTTON, WM_MOUSELEAVE,
+};
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, GetCapture, ReleaseCapture, SetCapture,
+    EnableWindow, GetCapture, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE,
+    TRACKMOUSEEVENT,
 };
 
 const SOURCE: usize = 103;
@@ -58,7 +64,7 @@ impl LanguageControls {
             if !self.translate && id != COPY_SOURCE {
                 continue;
             }
-            let h = button(parent, id, "", 0);
+            let h = button(parent, id, "", false);
             if h.is_null() {
                 for &h in buttons[..index].iter().filter(|h| !h.is_null()) {
                     DestroyWindow(h);
@@ -180,7 +186,7 @@ impl LanguageControls {
         format!("{} ▾", tr(lang.short_label()))
     }
 
-    pub unsafe fn layout(&self, client: RECT, dpi: u32, font: HFONT) -> RECT {
+    pub unsafe fn layout(&self, client: RECT, dpi: u32, font: HFONT, top: i32) -> RECT {
         let window = self.buttons.get()[4];
         let pair = self.pair.get();
         let language_width = pair.map(|pair| {
@@ -193,7 +199,11 @@ impl LanguageControls {
         });
         let copy_sizes = [COPY_SOURCE, COPY_TRANSLATION]
             .map(|id| label_width(window, font, self.copy_name(id)) + px(16, dpi));
-        let (controls, text) = geometry(client, dpi, self.translate, language_width, copy_sizes);
+        let reduced = RECT {
+            bottom: client.bottom - top,
+            ..client
+        };
+        let (controls, text) = geometry(reduced, dpi, self.translate, language_width, copy_sizes);
         let compact =
             !self.translate && controls[4].is_some_and(|r| r.right - r.left < copy_sizes[0]);
         if self.compact_copy.replace(compact) != compact {
@@ -209,7 +219,7 @@ impl LanguageControls {
                     button,
                     null_mut(),
                     r.left,
-                    r.top,
+                    r.top + top,
                     w,
                     h,
                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
@@ -218,7 +228,10 @@ impl LanguageControls {
                 ShowWindow(button, SW_HIDE);
             }
         }
-        text
+        RECT {
+            top: text.top + top,
+            ..text
+        }
     }
 
     pub unsafe fn child_at(&self, window: HWND, point: POINT) -> bool {
@@ -473,7 +486,7 @@ impl LanguageControls {
         let mut client = zeroed();
         GetClientRect(hwnd, &mut client);
         for (i, (id, label)) in items.into_iter().enumerate() {
-            let child = button(hwnd, id, &label, BS_LEFT as u32);
+            let child = button(hwnd, id, &label, true);
             if child.is_null() {
                 self.close_menu();
                 return;
@@ -595,13 +608,19 @@ fn geometry(
     }
     (controls, body)
 }
-unsafe fn button(parent: HWND, id: usize, text: &str, style: u32) -> HWND {
+struct ButtonView {
+    hot: Cell<bool>,
+    pressed: Cell<bool>,
+    left: bool,
+}
+
+unsafe fn button(parent: HWND, id: usize, text: &str, left: bool) -> HWND {
     let text = crate::config::wide(text);
     let h = CreateWindowExW(
         0,
         w!("BUTTON"),
         text.as_ptr(),
-        WS_CHILD | BS_PUSHBUTTON as u32 | style,
+        WS_CHILD | BS_OWNERDRAW as u32,
         0,
         0,
         1,
@@ -611,11 +630,93 @@ unsafe fn button(parent: HWND, id: usize, text: &str, style: u32) -> HWND {
         GetModuleHandleW(null()),
         null(),
     );
-    if !h.is_null() && SetWindowSubclass(h, Some(button_proc), 1, 0) == 0 {
+    if h.is_null() {
+        return null_mut();
+    }
+    let view = Box::into_raw(Box::new(ButtonView {
+        hot: Cell::new(false),
+        pressed: Cell::new(false),
+        left,
+    }));
+    if SetWindowSubclass(h, Some(button_proc), 1, 0) == 0 {
+        drop(Box::from_raw(view));
         DestroyWindow(h);
         return null_mut();
     }
+    SetWindowLongPtrW(h, GWLP_USERDATA, view as isize);
     h
+}
+
+// Flat Fluent command button, matching the capture toolbar.
+pub(super) unsafe fn draw_item(item: &DRAWITEMSTRUCT) {
+    unsafe {
+        if item.CtlType != ODT_BUTTON || item.hDC.is_null() {
+            return;
+        }
+        let view = GetWindowLongPtrW(item.hwndItem, GWLP_USERDATA) as *const ButtonView;
+        if view.is_null() {
+            return;
+        }
+        let view = &*view;
+        let dc = item.hDC;
+        let disabled = item.itemState & ODS_DISABLED != 0;
+        let pressed = !disabled && (view.pressed.get() || item.itemState & ODS_SELECTED != 0);
+        let hot = !disabled && !pressed && view.hot.get();
+        let (colors, text) = fluent_button_colors();
+        let saved = SaveDC(dc);
+        if saved == 0 {
+            return;
+        }
+        FillRect(dc, &item.rcItem, GetSysColorBrush(COLOR_WINDOW));
+        if hot || pressed {
+            SelectObject(dc, GetStockObject(NULL_PEN));
+            SelectObject(dc, GetStockObject(DC_BRUSH));
+            SetDCBrushColor(dc, if pressed { colors.pressed } else { colors.hover });
+            let curve = px(8, GetDpiForWindow(item.hwndItem));
+            RoundRect(
+                dc,
+                item.rcItem.left,
+                item.rcItem.top,
+                item.rcItem.right,
+                item.rcItem.bottom,
+                curve,
+                curve,
+            );
+        }
+        let font = SendMessageW(item.hwndItem, WM_GETFONT, 0, 0) as HFONT;
+        SelectObject(
+            dc,
+            if font.is_null() {
+                GetStockObject(DEFAULT_GUI_FONT)
+            } else {
+                font
+            },
+        );
+        SetBkMode(dc, TRANSPARENT as i32);
+        SetTextColor(
+            dc,
+            if disabled { colors.disabled_text } else { text },
+        );
+        let mut label = [0u16; 256];
+        let length = GetWindowTextW(item.hwndItem, label.as_mut_ptr(), label.len() as i32);
+        if length > 0 {
+            let mut bounds = item.rcItem;
+            if view.left {
+                bounds.left += px(10, GetDpiForWindow(item.hwndItem));
+            }
+            DrawTextW(
+                dc,
+                label.as_ptr(),
+                length,
+                &mut bounds,
+                (if view.left { DT_LEFT } else { DT_CENTER })
+                    | DT_VCENTER
+                    | DT_SINGLELINE
+                    | DT_NOPREFIX,
+            );
+        }
+        RestoreDC(dc, saved);
+    }
 }
 
 // Process pointer presses without giving a nonactivating window keyboard focus.
@@ -627,15 +728,44 @@ unsafe extern "system" fn button_proc(
     id: usize,
     _: usize,
 ) -> LRESULT {
+    let view = GetWindowLongPtrW(h, GWLP_USERDATA) as *const ButtonView;
+    let view = (!view.is_null()).then(|| &*view);
     match msg {
-        WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
+        WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
+        WM_MOUSEMOVE => {
+            if let Some(view) = view.filter(|v| !v.hot.get()) {
+                view.hot.set(true);
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: h,
+                    dwHoverTime: 0,
+                };
+                TrackMouseEvent(&mut track);
+                InvalidateRect(h, null(), 0);
+            }
+        }
+        WM_MOUSELEAVE => {
+            if let Some(view) = view.filter(|v| v.hot.get()) {
+                view.hot.set(false);
+                InvalidateRect(h, null(), 0);
+            }
+        }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+            if let Some(view) = view.filter(|v| !v.pressed.get()) {
+                view.pressed.set(true);
+                InvalidateRect(h, null(), 0);
+            }
             SetCapture(h);
-            SendMessageW(h, BM_SETSTATE, 1, 0);
-            0
+            return 0;
         }
         WM_LBUTTONUP if GetCapture() == h => {
             ReleaseCapture();
+            if let Some(view) = view {
+                if view.pressed.replace(false) {
+                    InvalidateRect(h, null(), 0);
+                }
+            }
             let mut rect = zeroed();
             GetClientRect(h, &mut rect);
             let pt = POINT {
@@ -650,7 +780,7 @@ unsafe extern "system" fn button_proc(
                     h as LPARAM,
                 );
             }
-            0
+            return 0;
         }
         BM_CLICK => {
             SendMessageW(
@@ -659,18 +789,26 @@ unsafe extern "system" fn button_proc(
                 GetDlgCtrlID(h) as WPARAM,
                 h as LPARAM,
             );
-            0
+            return 0;
         }
         WM_CAPTURECHANGED => {
-            SendMessageW(h, BM_SETSTATE, 0, 0);
-            DefSubclassProc(h, msg, w, l)
+            if let Some(view) = view {
+                if view.pressed.replace(false) {
+                    InvalidateRect(h, null(), 0);
+                }
+            }
         }
         WM_NCDESTROY => {
             RemoveWindowSubclass(h, Some(button_proc), id);
-            DefSubclassProc(h, msg, w, l)
+            let view = GetWindowLongPtrW(h, GWLP_USERDATA) as *mut ButtonView;
+            SetWindowLongPtrW(h, GWLP_USERDATA, 0);
+            if !view.is_null() {
+                drop(Box::from_raw(view));
+            }
         }
-        _ => DefSubclassProc(h, msg, w, l),
+        _ => (),
     }
+    DefSubclassProc(h, msg, w, l)
 }
 
 unsafe extern "system" fn menu_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -684,6 +822,10 @@ unsafe extern "system" fn menu_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         let state = &*state;
         match msg {
             WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
+            WM_DRAWITEM if l != 0 => {
+                draw_item(&*(l as *const DRAWITEMSTRUCT));
+                return 1;
+            }
             WM_COMMAND if state.languages.menu.get() == h => {
                 let id = w & 0xffff;
                 if is_action(id) {

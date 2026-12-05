@@ -46,14 +46,14 @@ try {
         'dict_chinese.txt','dict_chinese_cht.txt','dict_en.txt','dict_japan.txt','dict_korean.txt','dict_cyrillic.txt'
     )
     $raw = 'https://raw.githubusercontent.com'
-    $ort = 'https://cdn.jsdelivr.net/gh/microsoft/onnxruntime@v1.14.0'
+    $ort = 'https://cdn.jsdelivr.net/gh/microsoft/onnxruntime@v1.31.1'
     $notices = @(
         ,@('RapidOCR-json-LICENSE.txt',"$raw/hiroi-sora/RapidOCR-json/9df9f0a73beb9d31df176bb458db72d40685567f/LICENSE",'04033bb31326a4eeb50f06c71c77dfa80ed3ccf48cf15b715b1e275028321eab')
         ,@('RapidOcrOnnx-LICENSE.txt',"$raw/RapidAI/RapidOcrOnnx/1.2.2/LICENSE",'c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4')
         ,@('PaddleOCR-LICENSE.txt',"$raw/PaddlePaddle/PaddleOCR/v2.7.0/LICENSE",'ff6311c56c1b22c9209c96cc8afc16da91c24ee55a15e14ebc46fe1960dbd856')
         ,@('OpenCV-LICENSE.txt',"$raw/opencv/opencv/4.6.0/LICENSE",'cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30')
         ,@('ONNXRuntime-LICENSE.txt',"$ort/LICENSE",'2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c')
-        ,@('ONNXRuntime-ThirdPartyNotices.txt',"$ort/ThirdPartyNotices.txt",'cc63920441c5681cfb1663caf1de1858349b517fc1bed9ca669a85bc526cd13e')
+        ,@('ONNXRuntime-ThirdPartyNotices.txt',"$ort/ThirdPartyNotices.txt",'143764b952fdb1a7c69ce653bfba74a7744d6a8a573bfb73e235fba356c83de3')
         ,@('nlohmann-json-LICENSE.txt',"$raw/nlohmann/json/v3.11.2/LICENSE.MIT",'86b998c792894ccb911a1cb7994f7a9652894e7a094c0b5e45be2f553f45cf14')
     )
     $licenses = foreach ($notice in $notices) { Get-VerifiedFile @notice }

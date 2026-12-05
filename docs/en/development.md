@@ -27,6 +27,8 @@ Three tests have to be run separately:
 - HDR capture: needs an HDR-capable GPU and display. Run `cargo test --release live_fp16_monitor -- --ignored --nocapture`.
 - Downloading and repairing the OCR component from the internet.
 
+The table model test needs the packaged assets from `scripts/prepare-table.ps1`; run `cargo test real_model -- --ignored --nocapture`.
+
 Use `scripts/test-update-helper.ps1` to test installing updates, rolling back and tamper checks.
 
 ## Continuous integration
@@ -42,6 +44,7 @@ You also need Inno Setup 6 and Python 3.
 ```powershell
 cargo build --locked --release
 .\scripts\prepare-ocr.ps1
+.\scripts\prepare-table.ps1
 .\scripts\package-ocr.ps1
 .\scripts\prepare-offline.ps1
 Copy-Item target\release\sniptext.exe dist\SnipText.exe -Force

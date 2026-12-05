@@ -4,7 +4,10 @@ use windows_sys::Win32::{
     Graphics::Gdi::*,
     UI::{
         Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
-        Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED, ODT_LISTBOX},
+        Controls::{
+            DRAWITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED, ODT_BUTTON,
+            ODT_LISTBOX,
+        },
         HiDpi::SystemParametersInfoForDpi,
         WindowsAndMessaging::*,
     },
@@ -16,17 +19,66 @@ pub enum TextRole {
     Heading,
     Section,
     Sidebar,
+    Hint,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ButtonColors {
+    pub(crate) fill: COLORREF,
+    pub(crate) hover: COLORREF,
+    pub(crate) pressed: COLORREF,
+    pub(crate) border: COLORREF,
+    pub(crate) disabled_fill: COLORREF,
+    pub(crate) disabled_text: COLORREF,
+    pub(crate) primary: COLORREF,
+    pub(crate) primary_hover: COLORREF,
+    pub(crate) primary_pressed: COLORREF,
+    pub(crate) primary_text: COLORREF,
+}
+
+/// Shared Fluent button palette so every owner-drawn surface matches Settings.
+pub(crate) fn fluent_button_colors() -> (ButtonColors, COLORREF) {
+    let palette = Palette::current();
+    (palette.buttons, palette.text)
+}
+
+// Win32 has no segmented control, so the popup draws the Fluent one itself
+// from the same palette.
+pub(crate) struct SegmentedColors {
+    pub(crate) container: COLORREF,
+    pub(crate) border: COLORREF,
+    pub(crate) selected: COLORREF,
+    pub(crate) selected_border: COLORREF,
+    pub(crate) hover: COLORREF,
+    pub(crate) text: COLORREF,
+    pub(crate) muted: COLORREF,
+}
+
+pub(crate) fn segmented_colors() -> SegmentedColors {
+    let palette = Palette::current();
+    SegmentedColors {
+        container: palette.buttons.hover,
+        border: palette.buttons.border,
+        selected: palette.content,
+        selected_border: palette.buttons.border,
+        hover: palette.buttons.pressed,
+        text: palette.text,
+        muted: palette.text_secondary,
+    }
 }
 
 #[derive(Clone, Copy)]
 struct Palette {
+    custom: bool,
     content: COLORREF,
     sidebar: COLORREF,
     text: COLORREF,
+    text_secondary: COLORREF,
     divider: COLORREF,
     selected: COLORREF,
     selected_text: COLORREF,
     accent: COLORREF,
+    buttons: ButtonColors,
 }
 
 const fn rgb(r: u32, g: u32, b: u32) -> COLORREF {
@@ -49,23 +101,51 @@ impl Palette {
             if contrast.dwFlags & HCF_HIGHCONTRASTON != 0 || content != rgb(255, 255, 255) {
                 let selected_text = GetSysColor(COLOR_HIGHLIGHTTEXT);
                 return Self {
+                    custom: false,
                     content,
                     sidebar: content,
                     text,
+                    text_secondary: GetSysColor(COLOR_GRAYTEXT),
                     divider: text,
                     selected: GetSysColor(COLOR_HIGHLIGHT),
                     selected_text,
                     accent: selected_text,
+                    buttons: ButtonColors {
+                        fill: GetSysColor(COLOR_BTNFACE),
+                        hover: GetSysColor(COLOR_BTNFACE),
+                        pressed: GetSysColor(COLOR_BTNFACE),
+                        border: GetSysColor(COLOR_BTNSHADOW),
+                        disabled_fill: content,
+                        disabled_text: GetSysColor(COLOR_GRAYTEXT),
+                        primary: GetSysColor(COLOR_HIGHLIGHT),
+                        primary_hover: GetSysColor(COLOR_HIGHLIGHT),
+                        primary_pressed: GetSysColor(COLOR_HIGHLIGHT),
+                        primary_text: selected_text,
+                    },
                 };
             }
             Self {
+                custom: true,
                 content,
                 sidebar: rgb(243, 245, 248),
                 text,
+                text_secondary: rgb(100, 110, 124),
                 divider: rgb(210, 216, 225),
                 selected: rgb(218, 232, 251),
                 selected_text: rgb(21, 57, 105),
                 accent: rgb(34, 99, 179),
+                buttons: ButtonColors {
+                    fill: rgb(253, 253, 253),
+                    hover: rgb(246, 248, 250),
+                    pressed: rgb(238, 241, 245),
+                    border: rgb(205, 211, 220),
+                    disabled_fill: rgb(250, 251, 252),
+                    disabled_text: rgb(178, 186, 197),
+                    primary: rgb(34, 99, 179),
+                    primary_hover: rgb(28, 87, 158),
+                    primary_pressed: rgb(23, 73, 135),
+                    primary_text: rgb(255, 255, 255),
+                },
             }
         }
     }
@@ -75,7 +155,7 @@ fn px(value: i32, dpi: u32) -> i32 {
     ((i64::from(value) * i64::from(dpi.clamp(48, 768)) + 48) / 96) as i32
 }
 
-fn localize_message_face(face: &mut [u16; 32], language: &str) {
+pub(crate) fn localize_message_face(face: &mut [u16; 32], language: &str) {
     let preferred = match language {
         "zh-Hans" => "Microsoft YaHei UI",
         "zh-Hant" => "Microsoft JhengHei UI",
@@ -113,7 +193,7 @@ pub struct Appearance {
     palette: Palette,
     content: HBRUSH,
     sidebar: HBRUSH,
-    fonts: [HFONT; 4],
+    fonts: [HFONT; 5],
 }
 
 impl Appearance {
@@ -139,16 +219,21 @@ impl Appearance {
             }
             let mut base = metrics.lfMessageFont;
             localize_message_face(&mut base.lfFaceName, crate::i18n::language());
-            let fonts = [(14, 0, false), (23, 8, true), (15, 1, true), (22, 7, true)].map(
-                |(minimum, extra, bold)| {
-                    let mut font = base;
-                    font.lfHeight = -(base.lfHeight.abs() + px(extra, dpi)).max(px(minimum, dpi));
-                    if bold {
-                        font.lfWeight = font.lfWeight.max(FW_SEMIBOLD as i32);
-                    }
-                    CreateFontIndirectW(&font)
-                },
-            );
+            let fonts = [
+                (14, 0, false),
+                (23, 8, true),
+                (15, 1, true),
+                (22, 7, true),
+                (12, 0, false),
+            ]
+            .map(|(minimum, extra, bold)| {
+                let mut font = base;
+                font.lfHeight = -(base.lfHeight.abs() + px(extra, dpi)).max(px(minimum, dpi));
+                if bold {
+                    font.lfWeight = font.lfWeight.max(FW_SEMIBOLD as i32);
+                }
+                CreateFontIndirectW(&font)
+            });
             Self {
                 dpi,
                 palette,
@@ -191,7 +276,14 @@ impl Appearance {
     pub fn color_static(&self, dc: HDC, role: TextRole) -> HBRUSH {
         let sidebar = role == TextRole::Sidebar;
         unsafe {
-            SetTextColor(dc, self.palette.text);
+            SetTextColor(
+                dc,
+                if role == TextRole::Hint {
+                    self.palette.text_secondary
+                } else {
+                    self.palette.text
+                },
+            );
             SetBkMode(dc, TRANSPARENT as i32);
             SetBkColor(
                 dc,
@@ -207,6 +299,10 @@ impl Appearance {
         } else {
             self.content_brush()
         }
+    }
+
+    pub fn caption_color(&self) -> Option<COLORREF> {
+        self.palette.custom.then_some(self.palette.sidebar)
     }
 
     pub fn paint_background(&self, dc: HDC, client: RECT, sidebar_right: i32) {
@@ -337,12 +433,113 @@ impl Appearance {
         }
         true
     }
+
+    pub fn draw_button(&self, item: &DRAWITEMSTRUCT, primary: bool, hot: bool) -> bool {
+        if item.CtlType != ODT_BUTTON || item.hDC.is_null() {
+            return false;
+        }
+        let dc = item.hDC;
+        let pressed = item.itemState & ODS_SELECTED != 0;
+        let disabled = item.itemState & ODS_DISABLED != 0;
+        let focused = item.itemState & (ODS_FOCUS | ODS_NOFOCUSRECT) == ODS_FOCUS;
+        let colors = self.palette.buttons;
+        let (fill, border) = if disabled {
+            (colors.disabled_fill, colors.border)
+        } else if primary {
+            let tone = if pressed {
+                colors.primary_pressed
+            } else if hot {
+                colors.primary_hover
+            } else {
+                colors.primary
+            };
+            (tone, tone)
+        } else if pressed {
+            (colors.pressed, colors.border)
+        } else if hot {
+            (colors.hover, colors.border)
+        } else {
+            (colors.fill, colors.border)
+        };
+        unsafe {
+            let saved = SaveDC(dc);
+            if saved == 0 {
+                return false;
+            }
+            FillRect(dc, &item.rcItem, self.content_brush());
+            SelectObject(dc, GetStockObject(DC_BRUSH));
+            SelectObject(dc, GetStockObject(DC_PEN));
+            SetDCBrushColor(dc, fill);
+            SetDCPenColor(dc, border);
+            let curve = px(8, self.dpi);
+            RoundRect(
+                dc,
+                item.rcItem.left,
+                item.rcItem.top,
+                item.rcItem.right,
+                item.rcItem.bottom,
+                curve,
+                curve,
+            );
+            if focused {
+                let inset = px(3, self.dpi);
+                SelectObject(dc, GetStockObject(NULL_BRUSH));
+                SetDCPenColor(
+                    dc,
+                    if primary {
+                        colors.primary_text
+                    } else {
+                        self.palette.accent
+                    },
+                );
+                RoundRect(
+                    dc,
+                    item.rcItem.left + inset,
+                    item.rcItem.top + inset,
+                    item.rcItem.right - inset,
+                    item.rcItem.bottom - inset,
+                    curve,
+                    curve,
+                );
+            }
+            let mut label = [0u16; 256];
+            let length = GetWindowTextW(item.hwndItem, label.as_mut_ptr(), label.len() as i32);
+            if length > 0 {
+                SelectObject(dc, self.font(TextRole::Body));
+                SetBkMode(dc, TRANSPARENT as i32);
+                SetTextColor(
+                    dc,
+                    if disabled {
+                        colors.disabled_text
+                    } else if primary {
+                        colors.primary_text
+                    } else {
+                        self.palette.text
+                    },
+                );
+                let mut text = item.rcItem;
+                DrawTextW(
+                    dc,
+                    label.as_ptr(),
+                    length,
+                    &mut text,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                );
+            }
+            RestoreDC(dc, saved);
+        }
+        true
+    }
 }
 
 impl Drop for Appearance {
     fn drop(&mut self) {
         unsafe {
-            for object in self.fonts.into_iter().chain([self.content, self.sidebar]) {
+            for object in self
+                .fonts
+                .into_iter()
+                .chain([self.content, self.sidebar])
+            {
                 if !object.is_null() {
                     DeleteObject(object);
                 }

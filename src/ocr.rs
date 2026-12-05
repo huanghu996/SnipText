@@ -8,7 +8,10 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     ptr::null,
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -25,24 +28,64 @@ use windows_sys::Win32::{
 };
 
 mod warm;
+pub(crate) use warm::Warm;
 
+// Engine startup keeps its own bound; recognition uses the user's timeout.
 const TIMEOUT: Duration = Duration::from_secs(60);
 const NO_TEXT: &str = "选区里没有识别到文字。请尝试只框选需要的段落。";
-const TIMEOUT_MESSAGE: &str = "OCR 超时，已结束本次识别。请缩小选区后重试。";
+const TIMEOUT_MESSAGE: &str = "OCR 超时，已结束本次识别。请缩小选区或调高识别超时后重试。";
+// A superseded recognition: the popup already moved on, discard quietly.
+const CANCELLED: &str = "识别已取消。";
 const DETECTOR_SIDE: usize = 2048;
 const INSTALLER_URL: &str =
     "https://github.com/huanghu996/SnipText/releases/latest/download/SnipText-Setup-x64.exe";
 
-pub fn recognize(crop: &Crop, lang: &str) -> Result<String, String> {
+// The popup exposes these as a manual override of the automatic routing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Text,
+    Table,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 2] = [Mode::Text, Mode::Table];
+
+    pub fn index(self) -> usize {
+        match self {
+            Mode::Text => 0,
+            Mode::Table => 1,
+        }
+    }
+
+    pub fn from_index(index: usize) -> Option<Mode> {
+        Self::ALL.get(index).copied()
+    }
+}
+
+pub fn recognize(
+    crop: &Crop,
+    lang: &str,
+    timeout: Duration,
+    forced: Option<Mode>,
+    cancel: Option<&AtomicBool>,
+) -> Result<(String, Mode), String> {
+    let deadline = Instant::now() + timeout;
     let directory = crate::ocr_health::engine(None)?;
-    match run_engine(&directory, crop, lang, TIMEOUT, true) {
-        Ok(text) => Ok(text),
+    if cancelled(cancel) {
+        return Err(CANCELLED.into());
+    }
+    match run_engine(&directory, crop, lang, deadline, true) {
+        Ok(blocks) => compose_all(crop, &directory, blocks, deadline, forced, cancel),
         Err(Failure::Input(error)) => Err(input_message(error)),
         Err(Failure::Component(error)) => {
             crate::ocr_health::log(&error);
+            // Losing an engine spawn to a newer request must not trigger a repair.
+            if cancelled(cancel) {
+                return Err(CANCELLED.into());
+            }
             let repaired = crate::ocr_health::engine(Some(&directory))?;
-            match run_engine(&repaired, crop, lang, TIMEOUT, true) {
-                Ok(text) => Ok(text),
+            match run_engine(&repaired, crop, lang, deadline, true) {
+                Ok(blocks) => compose_all(crop, &repaired, blocks, deadline, forced, cancel),
                 Err(Failure::Input(error)) => Err(input_message(error)),
                 Err(Failure::Component(error)) => {
                     crate::ocr_health::mark_failed(&repaired, &error);
@@ -53,10 +96,33 @@ pub fn recognize(crop: &Crop, lang: &str) -> Result<String, String> {
     }
 }
 
-/// Keeps an OCR engine with the models for `language` loaded in the
-/// background, or stops it when `None`.
-pub fn prewarm(language: Option<&str>) {
-    warm::configure(language);
+fn cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
+}
+
+fn compose_all(
+    crop: &Crop,
+    directory: &Path,
+    blocks: Vec<TextBlock>,
+    deadline: Instant,
+    forced: Option<Mode>,
+    cancel: Option<&AtomicBool>,
+) -> Result<(String, Mode), String> {
+    let segments = segment(blocks);
+    let mode = forced.unwrap_or_else(|| dominant_mode(&segments));
+    let text = if forced.is_some() {
+        compose_forced(crop, directory, segments, deadline, mode, cancel)
+    } else {
+        compose_segments(crop, directory, segments, deadline)
+    }
+    .map_err(input_message)?;
+    Ok((text, mode))
+}
+
+/// Keeps the selected components loaded in the background; deselected ones
+/// are released.
+pub fn prewarm(warm: Warm) {
+    warm::configure(warm);
 }
 
 pub fn prepare(manual: bool, report: &mut dyn FnMut(&str)) -> Result<(), String> {
@@ -64,7 +130,7 @@ pub fn prepare(manual: bool, report: &mut dyn FnMut(&str)) -> Result<(), String>
 }
 
 fn input_message(error: String) -> String {
-    if error == NO_TEXT || error == TIMEOUT_MESSAGE {
+    if error == NO_TEXT || error == TIMEOUT_MESSAGE || error == CANCELLED {
         return error;
     }
     crate::ocr_health::log(&error);
@@ -103,7 +169,9 @@ pub(crate) fn recognize_in(
     lang: &str,
     timeout: Duration,
 ) -> Result<String, String> {
-    run_engine(directory, crop, lang, timeout, false).map_err(String::from)
+    let deadline = Instant::now() + timeout;
+    let blocks = run_engine(directory, crop, lang, deadline, false).map_err(String::from)?;
+    compose_segments(crop, directory, segment(blocks), deadline)
 }
 
 pub(crate) fn probe(directory: &Path) -> Result<(), String> {
@@ -129,16 +197,15 @@ fn run_engine(
     directory: &Path,
     crop: &Crop,
     lang: &str,
-    timeout: Duration,
+    deadline: Instant,
     reuse: bool,
-) -> Result<String, Failure> {
+) -> Result<Vec<TextBlock>, Failure> {
     let expected = (crop.width as usize)
         .checked_mul(crop.height as usize)
         .and_then(|n| n.checked_mul(4));
     if crop.width == 0 || crop.height == 0 || expected != Some(crop.rgba.len()) {
         return Err("截图像素数据无效。".into());
     }
-    let deadline = Instant::now() + timeout;
     if let Some(mut worker) = reuse.then(|| warm::take(directory, lang, deadline)).flatten() {
         match worker.read(crop, deadline) {
             // An idle engine can exit on its own. Don't count that against the
@@ -167,12 +234,8 @@ fn log(detail: &str) {
 }
 
 // Only a complete exchange leaves the line protocol in a known state.
-fn reusable(result: &Result<String, Failure>) -> bool {
-    match result {
-        Ok(_) => true,
-        Err(Failure::Input(error)) => error == NO_TEXT,
-        Err(Failure::Component(_)) => false,
-    }
+fn reusable(result: &Result<Vec<TextBlock>, Failure>) -> bool {
+    result.is_ok()
 }
 
 type Input = BufWriter<ChildStdin>;
@@ -250,8 +313,8 @@ impl Worker {
         })
     }
 
-    fn read(&mut self, crop: &Crop, deadline: Instant) -> Result<String, Failure> {
-        self.guarded(deadline, |input, output| {
+    fn read(&mut self, crop: &Crop, deadline: Instant) -> Result<Vec<TextBlock>, Failure> {
+        self.guarded(deadline, move |input, output| {
             exchange(input, output, crop, deadline)
         })
     }
@@ -301,7 +364,7 @@ fn exchange(
     output: &mut Output,
     crop: &Crop,
     deadline: Instant,
-) -> Result<String, Failure> {
+) -> Result<Vec<TextBlock>, Failure> {
     let mut line = String::new();
     let mut regions = Vec::new();
     let full = Region {
@@ -324,7 +387,7 @@ fn exchange(
         read_worker_line(output, &mut line).map_err(Failure::Component)?;
         append_blocks(&line, region.left, region.top, &mut blocks)?;
     }
-    Ok(join_blocks(blocks)?)
+    Ok(blocks)
 }
 
 fn send_region(
@@ -577,10 +640,13 @@ pub(crate) fn model_profile(lang: &str) -> Result<[(&'static str, &'static str);
     ])
 }
 
-struct TextBlock {
-    x: i64,
-    y: i64,
-    text: String,
+#[derive(Clone)]
+pub(crate) struct TextBlock {
+    pub(crate) x: i64,
+    pub(crate) y: i64,
+    pub(crate) right: i64,
+    pub(crate) bottom: i64,
+    pub(crate) text: String,
 }
 
 fn append_blocks(
@@ -598,10 +664,27 @@ fn append_blocks(
                 if text.is_empty() {
                     return None;
                 }
-                let point = &block["box"][0];
+                let points = block["box"].as_array()?;
+                let mut left = i64::MAX;
+                let mut top = i64::MAX;
+                let mut right = i64::MIN;
+                let mut bottom = i64::MIN;
+                for point in points {
+                    let px = point[0].as_i64().unwrap_or(0);
+                    let py = point[1].as_i64().unwrap_or(0);
+                    left = left.min(px);
+                    top = top.min(py);
+                    right = right.max(px);
+                    bottom = bottom.max(py);
+                }
+                if left > right {
+                    return None;
+                }
                 Some(TextBlock {
-                    y: y as i64 + point[1].as_i64().unwrap_or(0),
-                    x: x as i64 + point[0].as_i64().unwrap_or(0),
+                    x: x as i64 + left,
+                    y: y as i64 + top,
+                    right: x as i64 + right,
+                    bottom: y as i64 + bottom,
                     text: text.into(),
                 })
             }));
@@ -623,6 +706,187 @@ fn join_blocks(mut blocks: Vec<TextBlock>) -> Result<String, String> {
         .map(|block| block.text)
         .collect::<Vec<_>>()
         .join("\n"))
+}
+
+// One selection can mix prose and tables. OCR blocks are grouped into rows,
+// and each run of grid rows becomes a segment for the table model.
+enum Segment {
+    Text(Vec<TextBlock>),
+    Table(Vec<TextBlock>),
+}
+
+fn segment(blocks: Vec<TextBlock>) -> Vec<Segment> {
+    let mut rows = row_groups(blocks);
+    let mut segments = Vec::new();
+    let mut text: Vec<TextBlock> = Vec::new();
+    let mut index = 0;
+    while index < rows.len() {
+        if let Some(end) = table_bounds(&rows, index).filter(|&end| table_like(&rows[index..end])) {
+            if !text.is_empty() {
+                segments.push(Segment::Text(std::mem::take(&mut text)));
+            }
+            let run = rows[index..end].iter_mut().flat_map(std::mem::take).collect();
+            segments.push(Segment::Table(run));
+            index = end;
+            continue;
+        }
+        text.extend(std::mem::take(&mut rows[index]));
+        index += 1;
+    }
+    if !text.is_empty() {
+        segments.push(Segment::Text(text));
+    }
+    segments
+}
+
+// Cluster blocks into rows by vertical center; each row reads left to right.
+fn row_groups(blocks: Vec<TextBlock>) -> Vec<Vec<TextBlock>> {
+    let mut sorted = blocks;
+    sorted.sort_by_key(|block| ((block.y + block.bottom) / 2, block.x));
+    let mut rows: Vec<Vec<TextBlock>> = Vec::new();
+    for block in sorted {
+        let center = (block.y + block.bottom) / 2;
+        let height = (block.bottom - block.y).max(1);
+        let adjacent = rows.last().is_some_and(|row| {
+            let first = &row[0];
+            (center - (first.y + first.bottom) / 2).abs() <= height / 2
+        });
+        if adjacent {
+            rows.last_mut().unwrap().push(block);
+        } else {
+            rows.push(vec![block]);
+        }
+    }
+    for row in &mut rows {
+        row.sort_by_key(|block| block.x);
+    }
+    rows
+}
+
+// A table run starts at a row of several blocks and extends across the
+// following grid rows. Single-block rows only bridge when more grid rows
+// follow; the end of the selection closes the run.
+fn table_bounds(rows: &[Vec<TextBlock>], start: usize) -> Option<usize> {
+    if rows[start].len() < 2 {
+        return None;
+    }
+    let mut end = start + 1;
+    while end < rows.len() {
+        if rows[end].len() >= 2 {
+            end += 1;
+            continue;
+        }
+        let mut next = end;
+        while next < rows.len() && rows[next].len() < 2 {
+            next += 1;
+        }
+        if next < rows.len() && rows[next].len() >= 2 {
+            end = next;
+        } else {
+            break;
+        }
+    }
+    (end > start + 1).then_some(end)
+}
+
+// The decoded grid in table::render has the final say; this only keeps runs
+// that are obviously a single column away from the model.
+fn table_like(rows: &[Vec<TextBlock>]) -> bool {
+    let mut count = 0;
+    let mut left = i64::MAX;
+    let mut right = i64::MIN;
+    for block in rows.iter().flatten() {
+        count += 1;
+        left = left.min(block.x);
+        right = right.max(block.x);
+    }
+    count >= 4 && right - left > 24
+}
+
+// Segments compose in reading order; a model that declines or fails falls
+// back to the plain text of its segment so no content is lost. The deadline
+// covers the models too: a recognition that runs past it fails as a whole
+// instead of holding the popup until a runaway decode finishes.
+fn compose_segments(
+    crop: &Crop,
+    directory: &Path,
+    segments: Vec<Segment>,
+    deadline: Instant,
+) -> Result<String, String> {
+    if segments.is_empty() {
+        return Err(NO_TEXT.into());
+    }
+    let mut parts = Vec::with_capacity(segments.len());
+    for segment in segments {
+        if Instant::now() >= deadline {
+            return Err(TIMEOUT_MESSAGE.into());
+        }
+        let part = match segment {
+            Segment::Text(blocks) => join_blocks(blocks)?,
+            Segment::Table(blocks) => crate::table::compose(crop, directory, &blocks)
+                .map_or_else(|| join_blocks(blocks), Ok)?,
+        };
+        if Instant::now() >= deadline {
+            return Err(TIMEOUT_MESSAGE.into());
+        }
+        parts.push(part);
+    }
+    Ok(parts.join("\n\n"))
+}
+
+// The routed type of the segment holding the most blocks names the result;
+// the popup shows it on the mode switch so a wrong route is easy to spot.
+fn dominant_mode(segments: &[Segment]) -> Mode {
+    let mut best = (0usize, Mode::Text);
+    for segment in segments {
+        let (count, mode) = match segment {
+            Segment::Text(blocks) => (blocks.len(), Mode::Text),
+            Segment::Table(blocks) => (blocks.len(), Mode::Table),
+        };
+        if count > best.0 {
+            best = (count, mode);
+        }
+    }
+    best.1
+}
+
+// A manual override applies one model to the whole selection, undoing any
+// routing decision; a model that declines or fails leaves plain text.
+fn compose_forced(
+    crop: &Crop,
+    directory: &Path,
+    segments: Vec<Segment>,
+    deadline: Instant,
+    mode: Mode,
+    cancel: Option<&AtomicBool>,
+) -> Result<String, String> {
+    if Instant::now() >= deadline {
+        return Err(TIMEOUT_MESSAGE.into());
+    }
+    if cancelled(cancel) {
+        return Err(CANCELLED.into());
+    }
+    let blocks = segments
+        .into_iter()
+        .flat_map(|segment| match segment {
+            Segment::Text(blocks) | Segment::Table(blocks) => blocks,
+        })
+        .collect::<Vec<_>>();
+    if blocks.is_empty() {
+        return Err(NO_TEXT.into());
+    }
+    let part = match mode {
+        Mode::Text => join_blocks(blocks)?,
+        Mode::Table => crate::table::compose_forced(crop, directory, &blocks)
+            .map_or_else(|| join_blocks(blocks), Ok)?,
+    };
+    if Instant::now() >= deadline {
+        return Err(TIMEOUT_MESSAGE.into());
+    }
+    if cancelled(cancel) {
+        return Err(CANCELLED.into());
+    }
+    Ok(part)
 }
 
 // Terminate local workers even if the tray process is closed during an operation.
@@ -767,6 +1031,88 @@ mod tests {
         assert_eq!(join_blocks(Vec::new()).unwrap_err(), NO_TEXT);
         assert!(append_blocks("garbled", 0, 0, &mut Vec::new()).is_err());
         assert!(model_profile("unknown").is_err());
+    }
+
+    fn text_block(x: i64, y: i64, right: i64, bottom: i64, text: &str) -> TextBlock {
+        TextBlock {
+            x,
+            y,
+            right,
+            bottom,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn segmentation_separates_prose_and_tables() {
+        let blocks = vec![
+            text_block(0, 0, 300, 20, "Results are shown below."),
+            text_block(0, 60, 60, 80, "Name"),
+            text_block(300, 60, 360, 80, "Value"),
+            text_block(0, 100, 60, 120, "alpha"),
+            text_block(300, 100, 340, 120, "1.5"),
+            text_block(0, 140, 60, 160, "beta"),
+            text_block(300, 140, 340, 160, "2.5"),
+            text_block(0, 200, 200, 230, "x = a + b"),
+            text_block(0, 250, 200, 280, "y = c - d"),
+            text_block(0, 320, 300, 340, "Done."),
+        ];
+        let segments = segment(blocks);
+        assert_eq!(segments.len(), 3);
+        assert!(
+            matches!(&segments[0], Segment::Text(b) if b.len() == 1 && b[0].text == "Results are shown below.")
+        );
+        assert!(matches!(&segments[1], Segment::Table(b) if b.len() == 6));
+        assert!(matches!(&segments[2], Segment::Text(b) if b.len() == 3));
+    }
+
+    #[test]
+    fn segmentation_keeps_single_column_runs_as_text() {
+        let blocks = vec![
+            text_block(0, 0, 90, 20, "first"),
+            text_block(0, 40, 90, 60, "second"),
+        ];
+        assert!(matches!(segment(blocks).as_slice(), [Segment::Text(b)] if b.len() == 2));
+    }
+
+    #[test]
+    fn segmentation_falls_back_to_joined_text_without_models() {
+        let blocks = vec![
+            text_block(0, 0, 300, 20, "Intro."),
+            text_block(0, 60, 60, 80, "A"),
+            text_block(300, 60, 360, 80, "1"),
+            text_block(0, 100, 60, 120, "B"),
+            text_block(300, 100, 340, 120, "2"),
+            text_block(0, 140, 200, 170, "x = y"),
+        ];
+        let crop = Crop {
+            width: 400,
+            height: 200,
+            rgba: vec![255; 400 * 200 * 4],
+        };
+        let text = compose_segments(
+            &crop,
+            Path::new("missing-directory"),
+            segment(blocks.clone()),
+            Instant::now() + TIMEOUT,
+        )
+        .unwrap();
+        assert_eq!(text, "Intro.\n\nA\n1\nB\n2\n\nx = y");
+        assert_eq!(
+            compose_segments(&crop, Path::new("missing-directory"), segment(blocks), Instant::now())
+                .unwrap_err(),
+            TIMEOUT_MESSAGE
+        );
+        assert_eq!(
+            compose_segments(
+                &crop,
+                Path::new("missing-directory"),
+                Vec::new(),
+                Instant::now() + TIMEOUT
+            )
+            .unwrap_err(),
+            NO_TEXT
+        );
     }
 
     fn load_png(bytes: &[u8]) -> Crop {

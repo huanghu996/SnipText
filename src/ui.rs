@@ -1,4 +1,7 @@
-use crate::config::{wide, Config, OnlineService, ACTIONS, LANGUAGES, MAX_ONLINE_CONCURRENCY};
+use crate::config::{
+    wide, Config, OnlineService, ACTIONS, LANGUAGES, MAX_OCR_TIMEOUT_SECS, MAX_ONLINE_CONCURRENCY,
+    MIN_OCR_TIMEOUT_SECS,
+};
 use crate::i18n::{message, tr, PREFERENCES};
 use crate::save_image;
 use std::sync::{
@@ -6,11 +9,11 @@ use std::sync::{
     Arc,
 };
 use std::{cell::Cell, collections::HashMap, mem, os::windows::ffi::OsStrExt, path::PathBuf, ptr};
-mod appearance;
+pub(crate) mod appearance;
 mod hotkey_recorder;
 mod services;
 mod surface;
-use appearance::TextRole;
+pub(crate) use appearance::TextRole;
 use services::ServiceEditor;
 pub use services::{MOVE_SERVICE_DOWN, SERVICE_LIST, TEST_SERVICE};
 use surface::{Child, Surface};
@@ -31,6 +34,7 @@ pub const SAVE: usize = 501;
 pub const CHOOSE_SCREENSHOT_DIRECTORY: usize = 512;
 pub const RESET_SCREENSHOT_DIRECTORY: usize = 513;
 pub const SETTINGS_NAVIGATION: usize = 514;
+pub const OCR_TABLES: usize = 235;
 pub const EXPORT_CONFIG: usize = 520;
 pub const IMPORT_CONFIG: usize = 521;
 pub const OPEN_AUTHOR: usize = 522;
@@ -245,6 +249,18 @@ pub struct Form {
     logical_size: [i32; 2],
     building_page: Cell<Option<SettingsPage>>,
 }
+
+const DWMWA_CAPTION_COLOR: u32 = 35;
+
+unsafe fn set_caption_color(hwnd: HWND, color: COLORREF) {
+    windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_CAPTION_COLOR,
+        &color as *const COLORREF as *const _,
+        mem::size_of::<COLORREF>() as u32,
+    );
+}
+
 impl Form {
     unsafe fn new(title: &str, width: i32, height: i32) -> Result<Self, String> {
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
@@ -257,6 +273,9 @@ impl Form {
             building_page: Cell::new(None),
         };
         form.surface.attach(hwnd)?;
+        if let Some(color) = form.surface.caption_color() {
+            set_caption_color(hwnd, color);
+        }
         let mut position = mem::zeroed();
         GetWindowRect(hwnd, &mut position);
         form.rescale(GetDpiForWindow(hwnd).max(96), position);
@@ -354,12 +373,12 @@ impl Form {
             GetModuleHandleW(ptr::null()),
             ptr::null(),
         );
-        self.surface.add(Child {
-            hwnd: child,
+        self.surface.add(Child::new(
+            child,
             rect,
-            role: TextRole::Body,
-            page: self.building_page.get(),
-        });
+            TextRole::Body,
+            self.building_page.get(),
+        ));
         child
     }
     unsafe fn label(&self, text: &str, rect: [i32; 4]) -> HWND {
@@ -369,6 +388,12 @@ impl Form {
         let label = self.label(text, rect);
         self.surface.set_role(label, role);
         label
+    }
+    unsafe fn hint(&self, text: &str, rect: [i32; 4]) -> HWND {
+        self.title(text, rect, TextRole::Hint)
+    }
+    unsafe fn mark_hint(&self, hwnd: HWND) {
+        self.surface.set_role(hwnd, TextRole::Hint);
     }
     unsafe fn checkbox(&self, text: &str, id: usize, rect: [i32; 4], checked: bool) -> HWND {
         let button = self.control(
@@ -386,14 +411,14 @@ impl Form {
         self.control("EDIT", text, id, WS_TABSTOP | flags, rect, WS_EX_CLIENTEDGE)
     }
     unsafe fn button(&self, text: &str, id: usize, rect: [i32; 4]) -> HWND {
-        self.control(
-            "BUTTON",
-            text,
-            id,
-            WS_TABSTOP | BS_PUSHBUTTON as u32,
-            rect,
-            0,
-        )
+        let button = self.control("BUTTON", text, id, WS_TABSTOP | BS_OWNERDRAW as u32, rect, 0);
+        self.surface.mark_push(button, false);
+        button
+    }
+    unsafe fn primary_button(&self, text: &str, id: usize, rect: [i32; 4]) -> HWND {
+        let button = self.control("BUTTON", text, id, WS_TABSTOP | BS_OWNERDRAW as u32, rect, 0);
+        self.surface.mark_push(button, true);
+        button
     }
     unsafe fn combo(&self, id: usize, options: &[&str], index: usize, rect: [i32; 4]) -> HWND {
         let h = self.control(
@@ -478,7 +503,10 @@ pub struct Settings {
     reset_directory: HWND,
     language: HWND,
     ocr_auto_copy: HWND,
-    ocr_prewarm: HWND,
+    ocr_tables: HWND,
+    ocr_timeout: HWND,
+    warm_ocr: HWND,
+    warm_tables: HWND,
     ui_language: HWND,
     mode: HWND,
     preview_delay: HWND,
@@ -517,6 +545,13 @@ impl Settings {
         get_text(self.migration_password)
     }
 
+    // A warm model follows its feature: the table model can only be
+    // preloaded while table recognition is enabled.
+    pub fn sync_warm_options(&self) {
+        let checked = |hwnd| unsafe { SendMessageW(hwnd, BM_GETCHECK, 0, 0) != 0 };
+        enable(self.warm_tables, checked(self.ocr_tables));
+    }
+
     pub fn choose_export_file(&self) -> Result<Option<PathBuf>, String> {
         save_image::choose_config_export(self.form.hwnd)
     }
@@ -544,7 +579,15 @@ impl Settings {
             .unwrap_or(0);
         set_sel(self.language, language);
         set_checked(self.ocr_auto_copy, cfg.ocr_auto_copy);
-        set_checked(self.ocr_prewarm, cfg.ocr_prewarm);
+        set_checked(self.ocr_tables, cfg.ocr_tables);
+        set_sel(
+            self.ocr_timeout,
+            (cfg.ocr_timeout_secs.clamp(MIN_OCR_TIMEOUT_SECS, MAX_OCR_TIMEOUT_SECS)
+                - MIN_OCR_TIMEOUT_SECS) as usize,
+        );
+        set_checked(self.warm_ocr, cfg.warm_ocr);
+        set_checked(self.warm_tables, cfg.warm_tables);
+        self.sync_warm_options();
         set_sel(self.ui_language, preference_index(&cfg.ui_language));
         set_sel(self.mode, cfg.offline as usize);
         set_sel(self.preview_delay, cfg.local_preview_delay_secs as usize);
@@ -727,7 +770,9 @@ impl Settings {
         self.services.command(id, &self.form.surface)
     }
 
-    pub fn begin_service_test(&mut self) -> Option<(Arc<AtomicBool>, OnlineService, String, String)> {
+    pub fn begin_service_test(
+        &mut self,
+    ) -> Option<(Arc<AtomicBool>, OnlineService, String, String)> {
         if self.page != Some(SettingsPage::Translation) {
             return None;
         }
@@ -824,24 +869,39 @@ impl Settings {
             [208, 180, 460, 26],
             cfg.ocr_auto_copy,
         );
-        let ocr_prewarm = form.checkbox(
-            "后台预先加载识别引擎，加快识别",
-            233,
+        let ocr_tables = form.checkbox(
+            "识别表格并输出 Markdown 表格",
+            OCR_TABLES,
             [208, 212, 460, 26],
-            cfg.ocr_prewarm,
+            cfg.ocr_tables,
         );
-        form.label(
-            "会常驻一个识别进程，多占用一些内存。",
-            [230, 239, 438, 22],
+        form.hint("关闭后不加载对应的模型，占用更少内存。", [230, 239, 438, 22]);
+        form.label("识别超时（秒）", [208, 271, 140, 22]);
+        let timeouts: Vec<_> = (MIN_OCR_TIMEOUT_SECS..=MAX_OCR_TIMEOUT_SECS)
+            .map(|seconds| seconds.to_string())
+            .collect();
+        let ocr_timeout = form.combo(
+            571,
+            &timeouts.iter().map(String::as_str).collect::<Vec<_>>(),
+            (cfg.ocr_timeout_secs.clamp(MIN_OCR_TIMEOUT_SECS, MAX_OCR_TIMEOUT_SECS)
+                - MIN_OCR_TIMEOUT_SECS) as usize,
+            [385, 265, 120, 220],
         );
-        form.title("识别组件", [208, 273, 460, 26], TextRole::Section);
-        let ocr_status = form.label("", [208, 305, 460, 44]);
-        let repair = form.button("检查并修复", MENU_REPAIR_OCR, [208, 352, 145, 31]);
-        form.title("检查记录", [208, 394, 460, 24], TextRole::Section);
+        form.title("热启动", [208, 301, 460, 26], TextRole::Section);
+        let warm_ocr = form.checkbox("OCR引擎", 233, [208, 329, 140, 26], cfg.warm_ocr);
+        let warm_tables = form.checkbox("表格模型", 237, [348, 329, 140, 26], cfg.warm_tables);
+        form.hint(
+            "勾选的组件会在后台预先加载，识别更快，但会多占用内存。",
+            [230, 356, 438, 22],
+        );
+        form.title("识别组件", [208, 386, 460, 26], TextRole::Section);
+        let ocr_status = form.label("", [208, 418, 460, 44]);
+        let repair = form.button("检查并修复", MENU_REPAIR_OCR, [208, 465, 145, 31]);
+        form.title("检查记录", [208, 507, 460, 24], TextRole::Section);
         let ocr_report = form.edit(
             tr("点击“检查并修复”可查看检查进度和结果。"),
             256,
-            [208, 424, 460, 90],
+            [208, 537, 460, 58],
             (ES_READONLY | ES_MULTILINE | ES_AUTOVSCROLL) as u32 | WS_VSCROLL,
         );
 
@@ -881,7 +941,7 @@ impl Settings {
             (cfg.online_concurrency - 1) as usize,
             [617, 445, 51, 200],
         );
-        form.label(
+        form.hint(
             "在线翻译等待时先显示本地译文，返回后自动替换。",
             [208, 478, 460, 22],
         );
@@ -891,12 +951,8 @@ impl Settings {
             [208, 504, 460, 26],
             cfg.stream_translation,
         );
-        form.title(
-            "系统提示词（可选）",
-            [208, 536, 190, 27],
-            TextRole::Section,
-        );
-        form.label("仅用于在线翻译，留空则用内置提示词", [398, 537, 270, 22]);
+        form.title("系统提示词（可选）", [208, 536, 190, 27], TextRole::Section);
+        form.hint("仅用于在线翻译，留空则用内置提示词", [398, 537, 270, 22]);
         let prompt = form.edit(
             &cfg.translation_system_prompt,
             258,
@@ -924,7 +980,7 @@ impl Settings {
 
         form.building_page.set(Some(SettingsPage::Migration));
         form.title("加密配置备份", [208, 83, 460, 27], TextRole::Section);
-        form.label(
+        form.hint(
             "导出已保存的设置和 API 密钥，换机时用同一个密码导入。",
             [208, 125, 460, 48],
         );
@@ -937,7 +993,7 @@ impl Settings {
         );
         form.button("导出加密配置…", EXPORT_CONFIG, [208, 271, 153, 32]);
         form.button("导入加密配置…", IMPORT_CONFIG, [373, 271, 153, 32]);
-        form.label(
+        form.hint(
             "导入后可切换分类核对，点击“保存设置”后生效。",
             [208, 329, 460, 43],
         );
@@ -954,13 +1010,13 @@ impl Settings {
             preference_index(&cfg.ui_language),
             [208, 124, 364, 220],
         );
-        form.label(
+        form.hint(
             "保存后，设置和托盘菜单会使用所选语言。",
             [208, 180, 460, 52],
         );
 
         form.building_page.set(Some(SettingsPage::About));
-        form.label(
+        form.hint(
             &format!(
                 "SnipText {} · {} huanghu996",
                 env!("CARGO_PKG_VERSION"),
@@ -1007,7 +1063,7 @@ impl Settings {
             [208, 311, 460, 127],
             (ES_READONLY | ES_MULTILINE | ES_AUTOVSCROLL) as u32 | WS_VSCROLL,
         );
-        form.label(
+        form.hint(
             "THIRD-PARTY-NOTICES.txt · ocr/licenses · offline/licenses",
             [208, 439, 460, 21],
         );
@@ -1020,7 +1076,7 @@ impl Settings {
             IDCANCEL as usize,
             [451, SETTINGS_FOOTER_TOP + 13, 91, 32],
         );
-        form.button("保存设置", SAVE, [553, SETTINGS_FOOTER_TOP + 13, 115, 32]);
+        form.primary_button("保存设置", SAVE, [553, SETTINGS_FOOTER_TOP + 13, 115, 32]);
         let mut settings = Self {
             form,
             page: None,
@@ -1034,7 +1090,10 @@ impl Settings {
             toolbar_buttons,
             language,
             ocr_auto_copy,
-            ocr_prewarm,
+            ocr_tables,
+            ocr_timeout,
+            warm_ocr,
+            warm_tables,
             ui_language,
             mode,
             preview_delay,
@@ -1056,6 +1115,7 @@ impl Settings {
             feedback,
         };
         settings.show_screenshot_directory();
+        settings.sync_warm_options();
         settings.select_page(SettingsPage::Capture);
         show(settings.form.hwnd);
         SetFocus(navigation);
@@ -1073,7 +1133,10 @@ impl Settings {
                     .0
                     .into(),
                 ocr_auto_copy: checked(self.ocr_auto_copy),
-                ocr_prewarm: checked(self.ocr_prewarm),
+                ocr_tables: checked(self.ocr_tables),
+                ocr_timeout_secs: sel(self.ocr_timeout) as u32 + MIN_OCR_TIMEOUT_SECS,
+                warm_ocr: checked(self.warm_ocr),
+                warm_tables: checked(self.warm_tables),
                 ui_language: PREFERENCES[sel(self.ui_language).min(PREFERENCES.len() - 1)]
                     .0
                     .into(),

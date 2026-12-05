@@ -219,6 +219,16 @@ fn validate(dir: &Path, files: &[String], report: &mut dyn FnMut(&str)) -> Resul
     Ok(())
 }
 
+// The table model is optional: a missing model only disables that feature,
+// so it never fails the check.
+fn report_models(directory: &Path, report: &mut dyn FnMut(&str)) {
+    report(if crate::table::installed(directory) {
+        "表格模型：已安装。"
+    } else {
+        "表格模型：未安装，表格识别将跳过。"
+    });
+}
+
 fn cache_child(cache: &Path, candidate: &Path) -> Option<PathBuf> {
     let name = candidate.file_name()?;
     if !name.to_str()?.starts_with("ocr-v0.1.1-") {
@@ -318,6 +328,7 @@ fn check_reporting(
         if !full_check && !state.failed {
             if state.active.as_ref() == Some(&fingerprint) && !state.rejected.contains(&fingerprint)
             {
+                report_models(&path, report);
                 report("组件文件未变更，沿用已通过的校验和样图试读。");
                 *last_failure = None;
                 return Ok(path);
@@ -334,6 +345,7 @@ fn check_reporting(
                 {
                     accept(cache, &mut state, fingerprint);
                 }
+                report_models(&path, report);
                 report(if found_invalid {
                     "已改用本机通过检查的组件。"
                 } else {
@@ -362,6 +374,7 @@ fn check_reporting(
     match repair() {
         Ok(fingerprint) => {
             report("已恢复引擎、语言模型和字典，并启用了新副本。");
+            report_models(&fingerprint.path, report);
             let path = fingerprint.path.clone();
             accept(cache, &mut state, fingerprint);
             *last_failure = None;
@@ -477,6 +490,7 @@ mod tests {
                 "正在校验引擎和语言模型的 SHA-256…",
                 "文件校验通过，正在用内置样图试读…",
                 "样图识别成功，引擎可以正常运行。",
+                "表格模型：已安装。",
                 "组件正常，本次无需修复。",
             ]
         );

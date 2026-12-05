@@ -14,10 +14,8 @@
 简中	簡中	ZH-Hans	簡体字
 繁中	繁中	ZH-Hant	繁体字
 西语	西語	Spanish	スペイン語
-点击任意位置关闭	點選任意位置關閉	Click anywhere to close	どこかをクリックして閉じる
-滚动查看更多 · 点击任意位置关闭	捲動以顯示更多 · 點選任意位置關閉	Scroll for more · Click anywhere to close	スクロールして続きを表示 · どこかをクリックして閉じる
-点击其他位置关闭	點選其他位置關閉	Click elsewhere to close	ほかの場所をクリックして閉じる
-滚动查看更多 · 点击其他位置关闭	捲動以顯示更多 · 點選其他位置關閉	Scroll for more · Click elsewhere to close	スクロールして続きを表示 · ほかの場所をクリックして閉じる
+选中文字复制 · 点击外部关闭	選取文字複製 · 點選外部關閉	Select text to copy · Click outside to close	本文を選択でコピー · 外部をクリックで閉じる
+滚动查看更多 · 选中文字复制 · 点击外部关闭	捲動以顯示更多 · 選取文字複製 · 點選外部關閉	Scroll for more · Select text to copy · Click outside to close	スクロールして続きを表示 · 本文を選択でコピー · 外部をクリックで閉じる
 无法启用点击关闭结果窗。	無法啟用點選關閉結果視窗。	Click-to-close is unavailable for this result window.	結果ウィンドウをクリックで閉じる機能を有効にできません。
 无法创建结果悬浮窗。	無法建立結果浮動視窗。	Couldn’t create the result window.	結果ウィンドウを作成できません。
 无法打开结果悬浮窗。	無法開啟結果浮動視窗。	Couldn’t open the result window.	結果ウィンドウを開けません。
@@ -41,3 +39,5 @@
 已复制到剪贴板	已複製到剪貼簿	Copied to clipboard	クリップボードにコピーしました
 未能复制，请再试一次	無法複製，請再試一次	Couldn’t copy. Try again.	コピーできませんでした。もう一度お試しください
 来源：{0}	來源：{0}	Source: {0}	提供元：{0}
+文字	文字	Text	テキスト
+表格	表格	Table	表
