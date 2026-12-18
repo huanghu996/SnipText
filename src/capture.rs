@@ -11,6 +11,7 @@ use windows_sys::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT,
 };
 use windows_sys::Win32::System::Ole::{CF_DIB, CF_UNICODETEXT};
+use windows_sys::Win32::UI::Controls::EM_GETLINECOUNT;
 use windows_sys::Win32::UI::HiDpi::{
     GetDpiForMonitor, GetDpiForWindow, GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI,
 };
@@ -19,6 +20,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+#[path = "annotation.rs"]
+mod annotate;
 #[path = "capture_hdr.rs"]
 mod hdr;
 #[path = "selection_tools.rs"]
@@ -331,6 +334,7 @@ struct Overlay {
     options: Option<ToolbarOptions>,
     shade: Option<tools::Shade>,
     toolbar: Option<tools::Toolbar>,
+    markup: annotate::Markup,
     action: Option<CaptureAction>,
     error: Option<String>,
     done: bool,
@@ -465,6 +469,15 @@ unsafe fn paint(hwnd: HWND, state: &Overlay) {
                     SRCCOPY,
                 );
             }
+            if let Some(area) = state.chosen {
+                annotate::draw(
+                    dc,
+                    Pixel(area.0, area.1),
+                    area,
+                    &state.markup.items,
+                    state.markup.draft.as_ref(),
+                );
+            }
             if let Some(area) = state.outline() {
                 toggle_outline(hwnd, dc, area);
             }
@@ -495,6 +508,29 @@ unsafe fn refresh_selection(hwnd: HWND, state: *mut Overlay, old: Option<Area>) 
     }
 }
 
+fn markup_contains(state: &Overlay, point: Pixel) -> bool {
+    state.chosen.is_some_and(|a| {
+        point.0 >= a.0 && point.0 < a.2 && point.1 >= a.1 && point.1 < a.3
+    })
+}
+
+fn markup_relative(state: &Overlay, point: Pixel) -> Pixel {
+    let area = state.chosen.expect("markup requires a selection");
+    Pixel(point.0 - area.0, point.1 - area.1)
+}
+
+// The markup phase repaints the selection from fresh pixels instead of
+// XOR-toggling, so annotations and the outline never leave ghosts.
+unsafe fn invalidate_markup(hwnd: HWND, state: &Overlay) {
+    unsafe {
+        if let Some(area) = state.chosen {
+            let pad = GetDpiForWindow(hwnd).div_ceil(96).clamp(1, 4) as i32 + 1;
+            let frame = Area(area.0 - pad, area.1 - pad, area.2 + pad, area.3 + pad);
+            InvalidateRect(hwnd, &frame.rect(), 0);
+        }
+    }
+}
+
 unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         if msg == WM_NCCREATE {
@@ -512,15 +548,77 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                 0
             }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                let point = (*state).point(hwnd, lp);
+                if (*state).markup.tool.is_some() && markup_contains(&*state, point) {
+                    annotate::commit_edit(hwnd, &mut (*state).markup);
+                    let relative = markup_relative(&*state, point);
+                    let chosen = (*state).chosen.expect("selection checked above");
+                    let tool = (*state).markup.tool.expect("tool checked above");
+                    let markup = &mut (*state).markup;
+                    markup.anchor = relative;
+                    let style = markup.style();
+                    match tool {
+                        annotate::Tool::Text => {
+                            annotate::start_edit(hwnd, markup, chosen, point, relative);
+                        }
+                        annotate::Tool::Arrow => {
+                            markup.draft = Some(annotate::Annotation::Arrow {
+                                from: relative,
+                                to: relative,
+                                style,
+                            });
+                            SetCapture(hwnd);
+                        }
+                        annotate::Tool::Rect => {
+                            markup.draft = Some(annotate::Annotation::Rect {
+                                area: Area(relative.0, relative.1, relative.0, relative.1),
+                                style,
+                            });
+                            SetCapture(hwnd);
+                        }
+                        annotate::Tool::Pen => {
+                            markup.draft = Some(annotate::Annotation::Pen {
+                                points: vec![relative],
+                                style,
+                            });
+                            SetCapture(hwnd);
+                        }
+                    }
+                    invalidate_markup(hwnd, &*state);
+                    return 0;
+                }
                 let old = (*state).outline();
                 drop((*state).toolbar.take());
                 (*state).chosen = None;
-                let point = (*state).point(hwnd, lp);
+                annotate::cancel_edit(&mut (*state).markup);
+                (*state).markup.reset();
                 let global = Pixel((*state).desktop.0 + point.0, (*state).desktop.1 + point.1);
                 (*state).gesture = (*state).gesture.press(point, drag_tolerance(hwnd, global));
                 (*state).current = point;
                 refresh_selection(hwnd, state, old);
                 SetCapture(hwnd);
+                0
+            }
+            WM_MOUSEMOVE if (*state).markup.draft.is_some() => {
+                let point = (*state).point(hwnd, lp);
+                let relative = markup_relative(&*state, point);
+                let markup = &mut (*state).markup;
+                match markup.draft.as_mut() {
+                    Some(annotate::Annotation::Arrow { to, .. }) => *to = relative,
+                    Some(annotate::Annotation::Rect { area, .. }) => {
+                        *area = selection(markup.anchor, relative).unwrap_or(Area(
+                            markup.anchor.0,
+                            markup.anchor.1,
+                            markup.anchor.0,
+                            markup.anchor.1,
+                        ));
+                    }
+                    Some(annotate::Annotation::Pen { points, .. }) => {
+                        annotate::push_pen_point(points, relative);
+                    }
+                    _ => {}
+                }
+                invalidate_markup(hwnd, &*state);
                 0
             }
             WM_MOUSEMOVE if (*state).gesture != Gesture::Idle => {
@@ -531,6 +629,26 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                     (*state).current = point;
                     refresh_selection(hwnd, state, old);
                 }
+                0
+            }
+            WM_LBUTTONUP if (*state).markup.draft.is_some() => {
+                let point = (*state).point(hwnd, lp);
+                let relative = markup_relative(&*state, point);
+                let markup = &mut (*state).markup;
+                let finished = match markup.draft.take() {
+                    Some(annotate::Annotation::Arrow { from, to, style }) => {
+                        (from != to).then_some(annotate::Annotation::Arrow { from, to, style })
+                    }
+                    Some(annotate::Annotation::Rect { style, .. }) => selection(markup.anchor, relative)
+                        .map(|area| annotate::Annotation::Rect { area, style }),
+                    pen @ Some(annotate::Annotation::Pen { .. }) => pen,
+                    other => other,
+                };
+                markup.items.extend(finished);
+                if GetCapture() == hwnd {
+                    ReleaseCapture();
+                }
+                invalidate_markup(hwnd, &*state);
                 0
             }
             WM_LBUTTONUP if (*state).gesture.button_held() => {
@@ -558,7 +676,24 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                             (*state).desktop.1 + (*state).current.1,
                         );
                         match tools::Toolbar::new(hwnd, anchor, options) {
-                            Ok(panel) => (*state).toolbar = Some(panel),
+                            Ok(panel) => {
+                                let monitor = MonitorFromPoint(
+                                    POINT { x: anchor.0, y: anchor.1 },
+                                    MONITOR_DEFAULTTONEAREST,
+                                );
+                                let (mut dpi, mut dpi_y) = (0, 0);
+                                if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y) < 0
+                                {
+                                    dpi = GetDpiForWindow(hwnd);
+                                }
+                                (*state).markup.dpi = dpi.max(96);
+                                panel.set_style(
+                                    (*state).markup.color,
+                                    (*state).markup.size_level(),
+                                );
+                                (*state).toolbar = Some(panel);
+                                invalidate_markup(hwnd, &*state);
+                            }
                             Err(error) => {
                                 (*state).error = Some(error);
                                 (*state).finish();
@@ -583,6 +718,142 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                 (*state).finish();
                 0
             }
+            tools::TOOL if (*state).toolbar.is_some() => {
+                let markup = &mut (*state).markup;
+                match wp {
+                    10 => {
+                        markup.color = (markup.color + 1) % annotate::COLORS.len();
+                        let color = annotate::COLORS[markup.color];
+                        if let Some(style) = markup.draft.as_mut().and_then(|d| d.style_mut()) {
+                            style.color = color;
+                        }
+                        if let Some(edit) = markup.edit.as_mut() {
+                            edit.color = color;
+                            InvalidateRect(edit.hwnd, null(), 0);
+                        }
+                        if let Some(bar) = &(*state).toolbar {
+                            bar.set_style(markup.color, markup.size_level());
+                        }
+                        invalidate_markup(hwnd, &*state);
+                    }
+                    11..=16 => {
+                        markup.color = wp - 11;
+                        let color = annotate::COLORS[markup.color];
+                        if let Some(style) = markup.draft.as_mut().and_then(|d| d.style_mut()) {
+                            style.color = color;
+                        }
+                        if let Some(edit) = markup.edit.as_mut() {
+                            edit.color = color;
+                            InvalidateRect(edit.hwnd, null(), 0);
+                        }
+                        if let Some(bar) = &(*state).toolbar {
+                            bar.set_style(markup.color, markup.size_level());
+                        }
+                        invalidate_markup(hwnd, &*state);
+                    }
+                    17..=21 => {
+                        let level = wp - 17;
+                        if markup.tool == Some(annotate::Tool::Text) {
+                            markup.font_dip = annotate::FONT_SIZES[level];
+                            annotate::refresh_edit_font(markup);
+                        } else {
+                            markup.width_dip = annotate::WIDTHS[level];
+                            let width_px = tools::scaled(markup.width_dip, markup.dpi);
+                            if let Some(style) = markup.draft.as_mut().and_then(|d| d.style_mut())
+                            {
+                                style.width_px = width_px;
+                            }
+                        }
+                        if let Some(bar) = &(*state).toolbar {
+                            bar.set_style(markup.color, Some(level));
+                        }
+                        invalidate_markup(hwnd, &*state);
+                    }
+                    6..=9 => {
+                        let tool = match wp {
+                            6 => annotate::Tool::Arrow,
+                            7 => annotate::Tool::Rect,
+                            8 => annotate::Tool::Pen,
+                            _ => annotate::Tool::Text,
+                        };
+                        if markup.tool == Some(tool) {
+                            markup.tool = None;
+                        } else {
+                            annotate::commit_edit(hwnd, markup);
+                            markup.tool = Some(tool);
+                        }
+                        let checked = match markup.tool {
+                            Some(active) if active == tool => wp,
+                            _ => 0,
+                        };
+                        if let Some(bar) = &(*state).toolbar {
+                            bar.set_checked(checked);
+                            bar.set_options_visible(markup.tool.is_some());
+                            bar.set_style(markup.color, markup.size_level());
+                        }
+                    }
+                    _ => {}
+                }
+                0
+            }
+            WM_MOUSEWHEEL if (*state).markup.tool.is_some() => {
+                let notches = ((wp >> 16) & 0xFFFF) as i16 as i32 / 120;
+                let markup = &mut (*state).markup;
+                if markup.tool == Some(annotate::Tool::Text) {
+                    markup.font_dip = annotate::step_size(markup.font_dip, notches, 10, 72);
+                    annotate::refresh_edit_font(markup);
+                } else {
+                    markup.width_dip = annotate::step_size(markup.width_dip, notches, 1, 20);
+                    let width_px = tools::scaled(markup.width_dip, markup.dpi);
+                    if let Some(style) = markup.draft.as_mut().and_then(|d| d.style_mut()) {
+                        style.width_px = width_px;
+                    }
+                }
+                if let Some(bar) = &(*state).toolbar {
+                    bar.set_style(markup.color, markup.size_level());
+                }
+                invalidate_markup(hwnd, &*state);
+                0
+            }
+            WM_CTLCOLOREDIT
+                if (*state).markup.edit.as_ref().is_some_and(|e| e.hwnd == lp as HWND) =>
+            {
+                let color = (*state).markup.edit.as_ref().map_or(0, |e| e.color);
+                SetTextColor(wp as HDC, color);
+                SetBkColor(wp as HDC, 0xFFFFFF);
+                GetStockObject(WHITE_BRUSH) as LRESULT
+            }
+            WM_COMMAND
+                if (wp >> 16) == EN_UPDATE as usize
+                    && (*state).markup.edit.as_ref().is_some_and(|e| e.hwnd == lp as HWND) =>
+            {
+                let edit = (*state).markup.edit.as_ref().expect("checked above");
+                let area = (*state).chosen.expect("edit requires a selection");
+                let lines = SendMessageW(edit.hwnd, EM_GETLINECOUNT, 0, 0).max(1) as i32;
+                let line = edit.size_px * 4 / 3;
+                let top = area.1 + edit.at.1;
+                let height = (lines * line + 8)
+                    .clamp(edit.size_px + 4, (area.3 - top).max(edit.size_px + 4));
+                let mut frame: RECT = zeroed();
+                GetWindowRect(edit.hwnd, &mut frame);
+                SetWindowPos(
+                    edit.hwnd,
+                    null_mut(),
+                    0,
+                    0,
+                    frame.right - frame.left,
+                    height,
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                0
+            }
+            WM_SETCURSOR
+                if wp == hwnd as usize
+                    && (*state).markup.tool == Some(annotate::Tool::Text) =>
+            {
+                SetCursor(LoadCursorW(null_mut(), IDC_IBEAM));
+                1
+            }
             WM_KEYDOWN | WM_SYSKEYDOWN if wp == VK_ESCAPE as usize => {
                 (*state).finish();
                 0
@@ -590,6 +861,12 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             WM_KEYDOWN if (*state).toolbar.is_some() => {
                 let options = (*state).options.unwrap_or_default();
                 let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+                if ctrl && wp as u16 == 0x5A {
+                    if (*state).markup.items.pop().is_some() {
+                        invalidate_markup(hwnd, &*state);
+                    }
+                    return 0;
+                }
                 let action = match wp as u16 {
                     VK_RETURN => CaptureAction::Copy,
                     0x53 if ctrl && options.save => CaptureAction::Save,
@@ -599,6 +876,11 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                 };
                 (*state).action = Some(action);
                 (*state).finish();
+                0
+            }
+            WM_CAPTURECHANGED if (*state).markup.draft.is_some() => {
+                (*state).markup.draft = None;
+                invalidate_markup(hwnd, &*state);
                 0
             }
             WM_CAPTURECHANGED if (*state).gesture.button_held() => {
@@ -654,6 +936,7 @@ fn select(options: Option<ToolbarOptions>) -> Result<Option<(Crop, CaptureAction
         options,
         shade: None,
         toolbar: None,
+        markup: annotate::Markup::default(),
         action: None,
         error: None,
         done: false,
@@ -730,6 +1013,7 @@ fn select(options: Option<ToolbarOptions>) -> Result<Option<(Crop, CaptureAction
         if GetCapture() == hwnd {
             ReleaseCapture();
         }
+        annotate::cancel_edit(&mut state.markup);
         drop(state.toolbar.take());
         drop(state.shade.take());
         if IsWindow(hwnd) != 0 {
@@ -744,7 +1028,10 @@ fn select(options: Option<ToolbarOptions>) -> Result<Option<(Crop, CaptureAction
         .zip(state.action)
         .map(|(area, action)| {
             let screen = area.translated(desktop.0, desktop.1);
-            crop_tiles(&mut state.tiles, screen).map(|crop| (crop, action, screen.rect()))
+            crop_tiles(&mut state.tiles, screen).map(|mut crop| {
+                annotate::composite(&mut crop, &state.markup.items);
+                (crop, action, screen.rect())
+            })
         })
         .transpose()
 }
@@ -953,6 +1240,7 @@ mod tests {
                 options: None,
                 shade: None,
                 toolbar: None,
+                markup: annotate::Markup::default(),
                 action: None,
                 error: None,
                 done: false,

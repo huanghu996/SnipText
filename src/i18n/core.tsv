@@ -55,6 +55,11 @@
 保存	儲存	Save	保存
 提取文字	擷取文字	OCR	文字認識
 翻译	翻譯	Translate	翻訳
+箭头	箭頭	Arrow	矢印
+矩形	矩形	Rectangle	四角
+画笔	畫筆	Pen	ペン
+文字	文字	Text	テキスト
+颜色	顏色	Color	色
 点击起点和终点，或按住拖动框选。Esc 取消	點選起點和終點，或按住拖曳選取。Esc 取消	Click two corners or drag to select. Esc cancels.	対角の2点をクリックするか、ドラッグで範囲を指定します。Esc でキャンセル
 保存截图	儲存截圖	Save screenshot	スクリーンショットを保存
 截图	截圖	Capture	キャプチャー

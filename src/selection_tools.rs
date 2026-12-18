@@ -11,7 +11,7 @@ use windows_sys::Win32::UI::Controls::{
     DRAWITEMSTRUCT, ODS_DISABLED, ODS_SELECTED, ODT_BUTTON, WM_MOUSELEAVE,
 };
 use windows_sys::Win32::UI::HiDpi::{
-    GetDpiForMonitor, GetDpiForWindow, SystemParametersInfoForDpi, MDT_EFFECTIVE_DPI,
+    GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
@@ -55,6 +55,11 @@ impl ToolbarOptions {
             (2, "保存", 0xE74E, self.save),
             (3, "提取文字", 0xE8A5, self.ocr),
             (4, "翻译", 0xE8C1, self.translate),
+            (6, "箭头", 0xE72A, true),
+            (7, "矩形", 0xE739, true),
+            (8, "画笔", 0xE70F, true),
+            (9, "文字", 0xE8D2, true),
+            (10, "颜色", 0xE790, true),
         ]
         .into_iter()
         .filter_map(|(id, title, icon, on)| on.then_some((id, title, icon)))
@@ -63,7 +68,10 @@ impl ToolbarOptions {
 }
 
 pub(super) const CHOICE: u32 = WM_APP + 0x46;
+pub(super) const TOOL: u32 = WM_APP + 0x47;
 const SHADE_ALPHA: u8 = 112;
+// Visual dot diameters (dip) for the five stroke-width / font-size levels.
+const DOTS: [i32; 5] = [5, 8, 11, 15, 19];
 
 unsafe extern "system" fn shade_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_NCHITTEST {
@@ -76,6 +84,9 @@ struct ToolbarButton {
     icon: u16,
     primary: bool,
     hot: Cell<bool>,
+    checked: Cell<bool>,
+    swatch: Cell<Option<COLORREF>>,
+    dot_dip: i32,
 }
 
 struct ToolbarLook {
@@ -111,6 +122,7 @@ unsafe fn draw_toolbar_button(hwnd: HWND, item: &DRAWITEMSTRUCT) {
         let disabled = item.itemState & ODS_DISABLED != 0;
         let pressed = item.itemState & ODS_SELECTED != 0 && !disabled;
         let hot = view.hot.get() && !disabled;
+        let checked = view.checked.get() && !disabled;
         let (colors, text) = fluent_button_colors();
         // Flat Fluent command button: the card shows through until hovered.
         let accent = view.primary && !disabled;
@@ -122,7 +134,7 @@ unsafe fn draw_toolbar_button(hwnd: HWND, item: &DRAWITEMSTRUCT) {
             } else {
                 colors.primary
             }
-        } else if pressed {
+        } else if pressed || checked {
             colors.pressed
         } else {
             colors.hover
@@ -139,7 +151,7 @@ unsafe fn draw_toolbar_button(hwnd: HWND, item: &DRAWITEMSTRUCT) {
             return;
         }
         FillRect(dc, &item.rcItem, GetSysColorBrush(COLOR_WINDOW));
-        if accent || hot || pressed {
+        if accent || hot || pressed || checked {
             SelectObject(dc, GetStockObject(NULL_PEN));
             SelectObject(dc, GetStockObject(DC_BRUSH));
             SetDCBrushColor(dc, fill);
@@ -179,20 +191,47 @@ unsafe fn draw_toolbar_button(hwnd: HWND, item: &DRAWITEMSTRUCT) {
         SetBkMode(dc, TRANSPARENT as i32);
         SetTextColor(dc, ink);
         if icon_w > 0 {
-            SelectObject(dc, look.icon_font);
-            let glyph = [view.icon];
-            let mut bounds = RECT {
-                left: x,
-                right: x + icon_w,
-                ..item.rcItem
-            };
-            DrawTextW(
-                dc,
-                glyph.as_ptr(),
-                1,
-                &mut bounds,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-            );
+            if view.dot_dip > 0 {
+                let d = scaled(view.dot_dip, look.dpi);
+                let cx = x + icon_w / 2;
+                let cy = item.rcItem.top + (item.rcItem.bottom - item.rcItem.top) / 2;
+                let brush = CreateSolidBrush(view.swatch.get().unwrap_or(ink));
+                let old_brush = SelectObject(dc, brush);
+                SelectObject(dc, GetStockObject(NULL_PEN));
+                Ellipse(dc, cx - d / 2, cy - d / 2, cx + (d + 1) / 2, cy + (d + 1) / 2);
+                SelectObject(dc, old_brush);
+                DeleteObject(brush);
+            } else if let Some(swatch) = view.swatch.get() {
+                let inset = scaled(2, look.dpi);
+                let block = RECT {
+                    left: x + inset,
+                    top: item.rcItem.top + (item.rcItem.bottom - item.rcItem.top - icon_w) / 2 + inset,
+                    right: x + icon_w - inset,
+                    bottom: item.rcItem.top + (item.rcItem.bottom - item.rcItem.top + icon_w) / 2 - inset,
+                };
+                let brush = CreateSolidBrush(swatch);
+                let old_brush = SelectObject(dc, brush);
+                SelectObject(dc, GetStockObject(NULL_PEN));
+                let curve = scaled(4, look.dpi);
+                RoundRect(dc, block.left, block.top, block.right, block.bottom, curve, curve);
+                SelectObject(dc, old_brush);
+                DeleteObject(brush);
+            } else {
+                SelectObject(dc, look.icon_font);
+                let glyph = [view.icon];
+                let mut bounds = RECT {
+                    left: x,
+                    right: x + icon_w,
+                    ..item.rcItem
+                };
+                DrawTextW(
+                    dc,
+                    glyph.as_ptr(),
+                    1,
+                    &mut bounds,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                );
+            }
             x += icon_w + gap;
         }
         if length > 0 && !look.font.is_null() {
@@ -218,8 +257,10 @@ unsafe extern "system" fn toolbar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
     unsafe {
         match msg {
             WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
-            WM_COMMAND if (wp >> 16) == BN_CLICKED as usize && (1..=5).contains(&(wp & 0xffff)) => {
-                PostMessageW(GetWindow(hwnd, GW_OWNER), CHOICE, wp & 0xffff, 0);
+            WM_COMMAND if (wp >> 16) == BN_CLICKED as usize && (1..=21).contains(&(wp & 0xffff)) => {
+                let id = wp & 0xffff;
+                let message = if id >= 6 { TOOL } else { CHOICE };
+                PostMessageW(GetWindow(hwnd, GW_OWNER), message, id, 0);
                 0
             }
             WM_DRAWITEM if lp != 0 => {
@@ -292,7 +333,7 @@ fn register_class(name: *const u16, proc: WNDPROC, brush: HBRUSH, style: u32) ->
     }
 }
 
-fn scaled(dip: i32, dpi: u32) -> i32 {
+pub(super) fn scaled(dip: i32, dpi: u32) -> i32 {
     ((i64::from(dip) * i64::from(dpi.clamp(96, 768)) + 48) / 96) as i32
 }
 
@@ -386,18 +427,26 @@ struct Layout {
     button_h: i32,
     pad: i32,
     gap: i32,
+    opt_w: i32,
+    opt_h: i32,
+    opt_y: i32,
 }
 
-fn place(work: Area, anchor: Pixel, dpi: u32, count: i32) -> Layout {
+fn place(work: Area, anchor: Pixel, dpi: u32, count: i32, options: bool) -> Layout {
     let px = |dip: i32| (dip * dpi.clamp(96, 768) as i32 + 48) / 96;
     let pad = px(6).min((work.width() / 8).max(1));
     let gap = px(4);
     let button_w = px(96).min((work.width() - 2 * pad).max(1));
     let cols = ((work.width() - 2 * pad + gap) / (button_w + gap)).clamp(1, count);
     let rows = (count + cols - 1) / cols;
-    let button_h = px(34).min(((work.height() - 2 * pad - (rows - 1) * gap) / rows).max(1));
+    let opt_h = px(28);
+    let extra = if options { gap + opt_h } else { 0 };
+    let button_h = px(34)
+        .min(((work.height() - 2 * pad - (rows - 1) * gap - extra) / rows).max(1));
     let w = (2 * pad + cols * button_w + (cols - 1) * gap).min(work.width());
-    let h = (2 * pad + rows * button_h + (rows - 1) * gap).min(work.height());
+    let h = (2 * pad + rows * button_h + (rows - 1) * gap + extra).min(work.height());
+    let opt_w = px(28).min(((w - 2 * pad - 10 * gap) / 11).max(1));
+    let opt_y = pad + rows * (button_h + gap);
     let offset = px(9);
     let coord = |at: i32, lo: i32, hi: i32, size: i32| {
         let near = if at + offset + size <= hi {
@@ -416,19 +465,21 @@ fn place(work: Area, anchor: Pixel, dpi: u32, count: i32) -> Layout {
         button_h,
         pad,
         gap,
+        opt_w,
+        opt_h,
+        opt_y,
     }
 }
 
-fn label_font(dpi: u32) -> HFONT {
+pub(super) fn message_font(height_px: i32) -> HFONT {
     unsafe {
         let mut metrics: NONCLIENTMETRICSW = zeroed();
         metrics.cbSize = size_of::<NONCLIENTMETRICSW>() as u32;
-        let measured = SystemParametersInfoForDpi(
+        let measured = SystemParametersInfoW(
             SPI_GETNONCLIENTMETRICS,
             metrics.cbSize,
             (&mut metrics as *mut NONCLIENTMETRICSW).cast(),
             0,
-            dpi,
         ) != 0;
         if !measured {
             GetObjectW(
@@ -439,10 +490,17 @@ fn label_font(dpi: u32) -> HFONT {
         }
         let mut logfont = metrics.lfMessageFont;
         localize_message_face(&mut logfont.lfFaceName, crate::i18n::language());
-        logfont.lfHeight = -scaled(14, dpi);
+        logfont.lfHeight = -height_px;
         logfont.lfWeight = FW_NORMAL as i32;
+        // ClearType is unavailable on memory DIBs; antialiasing keeps the
+        // live preview and the exported image looking the same.
+        logfont.lfQuality = ANTIALIASED_QUALITY as u8;
         CreateFontIndirectW(&logfont)
     }
+}
+
+fn label_font(dpi: u32) -> HFONT {
+    message_font(scaled(14, dpi))
 }
 
 fn icon_font(dpi: u32) -> HFONT {
@@ -499,7 +557,11 @@ fn icon_font(dpi: u32) -> HFONT {
 pub(super) struct Toolbar {
     pub(super) hwnd: HWND,
     look: *mut ToolbarLook,
-    buttons: Vec<*mut ToolbarButton>,
+    buttons: Vec<(usize, HWND, *mut ToolbarButton)>,
+    work: Area,
+    anchor: Pixel,
+    dpi: u32,
+    count: i32,
 }
 impl Toolbar {
     pub(super) fn new(owner: HWND, anchor: Pixel, options: ToolbarOptions) -> Result<Self, String> {
@@ -525,12 +587,9 @@ impl Toolbar {
             if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y) < 0 {
                 dpi = GetDpiForWindow(owner);
             }
-            let layout = place(
-                Area(r.left, r.top, r.right, r.bottom),
-                anchor,
-                dpi,
-                buttons.len() as i32,
-            );
+            let work = Area(r.left, r.top, r.right, r.bottom);
+            let count = buttons.len() as i32;
+            let layout = place(work, anchor, dpi, count, false);
             let panel = layout.panel;
             let name = w!("SnipTranslate.SelectionToolbar");
             register_class(
@@ -575,29 +634,71 @@ impl Toolbar {
                 hwnd,
                 look,
                 buttons: Vec::new(),
+                work,
+                anchor,
+                dpi,
+                count,
             };
-            for (i, (id, label, icon)) in buttons.into_iter().enumerate() {
-                let index = i as i32;
-                let x = layout.pad + (index % layout.cols) * (layout.button_w + layout.gap);
-                let y = layout.pad + (index / layout.cols) * (layout.button_h + layout.gap);
-                let title: Vec<u16> = crate::i18n::tr(label)
-                    .encode_utf16()
-                    .chain(Some(0))
+            // (id, title, icon, swatch, dot diameter, visible, checked)
+            let mut specs: Vec<(usize, Vec<u16>, u16, Option<COLORREF>, i32, bool, bool)> =
+                buttons
+                    .into_iter()
+                    .map(|(id, label, icon)| {
+                        let title: Vec<u16> = crate::i18n::tr(label)
+                            .encode_utf16()
+                            .chain(Some(0))
+                            .collect();
+                        (
+                            id,
+                            title,
+                            icon,
+                            (id == 10).then_some(super::annotate::COLORS[0]),
+                            0,
+                            true,
+                            false,
+                        )
+                    })
                     .collect();
+            for i in 0..super::annotate::COLORS.len() {
+                specs.push((
+                    11 + i,
+                    Vec::new(),
+                    0,
+                    Some(super::annotate::COLORS[i]),
+                    0,
+                    false,
+                    i == 0,
+                ));
+            }
+            for i in 0..DOTS.len() {
+                specs.push((
+                    17 + i,
+                    Vec::new(),
+                    0,
+                    Some(super::annotate::COLORS[0]),
+                    DOTS[i],
+                    false,
+                    i == 1,
+                ));
+            }
+            for (id, title, icon, swatch, dot, visible, checked) in specs {
                 let view = Box::into_raw(Box::new(ToolbarButton {
                     icon,
                     primary: id == 1,
                     hot: Cell::new(false),
+                    checked: Cell::new(checked),
+                    swatch: Cell::new(swatch),
+                    dot_dip: dot,
                 }));
                 let button = CreateWindowExW(
                     0,
                     w!("BUTTON"),
-                    title.as_ptr(),
-                    WS_CHILD | WS_VISIBLE | BS_OWNERDRAW as u32,
-                    x,
-                    y,
-                    layout.button_w,
-                    layout.button_h,
+                    if title.is_empty() { null() } else { title.as_ptr() },
+                    WS_CHILD | BS_OWNERDRAW as u32 | if visible { WS_VISIBLE } else { 0 },
+                    0,
+                    0,
+                    1,
+                    1,
                     hwnd,
                     id as HMENU,
                     instance,
@@ -607,15 +708,24 @@ impl Toolbar {
                     drop(Box::from_raw(view));
                     return Err(win_error("无法创建截图按钮"));
                 }
-                toolbar.buttons.push(view);
+                toolbar.buttons.push((id, button, view));
                 SetWindowLongPtrW(button, GWLP_USERDATA, view as isize);
                 SetWindowSubclass(button, Some(toolbar_button_proc), 1, view as usize);
                 if !(*look).font.is_null() {
                     SendMessageW(button, WM_SETFONT, (*look).font as usize, 1);
                 }
             }
+            toolbar.relayout(false);
+            Ok(toolbar)
+        }
+    }
+
+    fn relayout(&self, options: bool) {
+        unsafe {
+            let layout = place(self.work, self.anchor, self.dpi, self.count, options);
+            let panel = layout.panel;
             SetWindowPos(
-                hwnd,
+                self.hwnd,
                 HWND_TOPMOST,
                 panel.0,
                 panel.1,
@@ -623,8 +733,70 @@ impl Toolbar {
                 panel.height(),
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
-            UpdateWindow(hwnd);
-            Ok(toolbar)
+            for (index, (id, hwnd, _)) in self.buttons.iter().enumerate() {
+                let (x, y, w, h, show) = if *id >= 11 {
+                    let i = (*id - 11) as i32;
+                    (
+                        layout.pad + i * (layout.opt_w + layout.gap),
+                        layout.opt_y,
+                        layout.opt_w,
+                        layout.opt_h,
+                        options,
+                    )
+                } else {
+                    let i = index as i32;
+                    (
+                        layout.pad + (i % layout.cols) * (layout.button_w + layout.gap),
+                        layout.pad + (i / layout.cols) * (layout.button_h + layout.gap),
+                        layout.button_w,
+                        layout.button_h,
+                        true,
+                    )
+                };
+                SetWindowPos(
+                    *hwnd,
+                    null_mut(),
+                    x,
+                    y,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | if show { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW },
+                );
+            }
+            UpdateWindow(self.hwnd);
+        }
+    }
+
+    pub(super) fn set_options_visible(&self, visible: bool) {
+        self.relayout(visible);
+    }
+
+    pub(super) fn set_checked(&self, id: usize) {
+        unsafe {
+            for (button_id, hwnd, view) in &self.buttons {
+                if (6..=9).contains(button_id) {
+                    (**view).checked.set(*button_id == id);
+                    InvalidateRect(*hwnd, null(), 0);
+                }
+            }
+        }
+    }
+
+    pub(super) fn set_style(&self, color: usize, level: Option<usize>) {
+        let swatch = super::annotate::COLORS[color];
+        unsafe {
+            for (id, hwnd, view) in &self.buttons {
+                match *id {
+                    10 => (**view).swatch.set(Some(swatch)),
+                    11..=16 => (**view).checked.set(*id - 11 == color),
+                    17..=21 => {
+                        (**view).swatch.set(Some(swatch));
+                        (**view).checked.set(level == Some(*id - 17));
+                    }
+                    _ => continue,
+                }
+                InvalidateRect(*hwnd, null(), 0);
+            }
         }
     }
 }
@@ -636,7 +808,7 @@ impl Drop for Toolbar {
             }
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
             drop(Box::from_raw(self.look));
-            for view in self.buttons.drain(..) {
+            for (_, _, view) in self.buttons.drain(..) {
                 drop(Box::from_raw(view));
             }
         }
@@ -649,12 +821,34 @@ mod tests {
     #[test]
     fn toolbar_flips_at_edges_on_a_left_hand_4k_monitor() {
         let work = Area(-3840, -160, 0, 1920);
-        let l = place(work, Pixel(-5, 1915), 192, 5);
+        let l = place(work, Pixel(-5, 1915), 192, 5, false);
         assert!(l.panel.2 <= -5 && l.panel.3 <= 1915);
         assert_eq!(work.intersection(l.panel), Some(l.panel));
         let tiny = Area(400, 200, 800, 440);
-        let l = place(tiny, Pixel(799, 439), 288, 5);
+        let l = place(tiny, Pixel(799, 439), 288, 5, false);
         assert_eq!(tiny.intersection(l.panel), Some(l.panel));
         assert!(l.cols < 5);
+    }
+
+    #[test]
+    fn ten_buttons_wrap_inside_a_small_work_area() {
+        let work = Area(0, 0, 1366, 768);
+        let l = place(work, Pixel(1360, 760), 144, 10, false);
+        assert_eq!(work.intersection(l.panel), Some(l.panel));
+        assert!(l.cols < 10);
+        let rows = (10 + l.cols - 1) / l.cols;
+        assert!(rows > 1);
+        assert!(l.panel.height() >= rows * l.button_h);
+    }
+
+    #[test]
+    fn options_row_grows_the_panel_and_fits_eleven_cells() {
+        let work = Area(0, 0, 1366, 768);
+        let base = place(work, Pixel(700, 400), 96, 10, false);
+        let with = place(work, Pixel(700, 400), 96, 10, true);
+        assert!(with.panel.height() > base.panel.height());
+        assert_eq!(work.intersection(with.panel), Some(with.panel));
+        assert!(11 * with.opt_w + 10 * with.gap <= with.panel.width() - 2 * with.pad);
+        assert!(with.opt_y + with.opt_h <= with.panel.height() - with.pad);
     }
 }
